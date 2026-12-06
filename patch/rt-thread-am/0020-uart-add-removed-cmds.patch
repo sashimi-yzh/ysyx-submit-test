@@ -1,0 +1,26 @@
+From 8a9514457fb748545daeb72e04605f1b7cf83b0f Mon Sep 17 00:00:00 2001
+From: "24110012-Wang, Yuan" <hallo_sun@hotmail.com>
+Date: Wed, 2 Dec 2026 16:46:43 +0800
+Subject: [PATCH] [uart] add removed cmds
+
+Signed-off-by: 24110012-Wang, Yuan <hallo_sun@hotmail.com>
+---
+ bsp/abstract-machine/src/uart.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bsp/abstract-machine/src/uart.c b/bsp/abstract-machine/src/uart.c
+index 833964388..bfd162187 100644
+--- a/bsp/abstract-machine/src/uart.c
++++ b/bsp/abstract-machine/src/uart.c
+@@ -38,7 +38,7 @@ static int _uart_putc(struct rt_serial_device *serial, char c) {
+ 
+ static int _uart_getc(struct rt_serial_device *serial) {
+   // feed the preset commands first, then switch to manual input
+-  static const char *p = "help\ndate\nversion\nfree\nps\npwd\nls\nmemtrace\n";
++  static const char *p = "help\ndate\nversion\nfree\nps\npwd\nls\nmemtrace\nmemcheck\nutest_list\n";
+   if (*p != '\0') return *(p ++);
+   // getch() returns 0xff when no data; rt-thread serial expects -1
+   char ch = getch();
+-- 
+2.34.1
+

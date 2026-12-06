@@ -1,0 +1,26 @@
+From 44024315eb3522ad55d197e3cdae5945fbd92011 Mon Sep 17 00:00:00 2001
+From: "24110012-Wang, Yuan" <hallo_sun@hotmail.com>
+Date: Wed, 2 Dec 2026 16:26:37 +0800
+Subject: [PATCH] [uart] remove am_hello
+
+Signed-off-by: 24110012-Wang, Yuan <hallo_sun@hotmail.com>
+---
+ bsp/abstract-machine/src/uart.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bsp/abstract-machine/src/uart.c b/bsp/abstract-machine/src/uart.c
+index 983c8aab6..833964388 100644
+--- a/bsp/abstract-machine/src/uart.c
++++ b/bsp/abstract-machine/src/uart.c
+@@ -38,7 +38,7 @@ static int _uart_putc(struct rt_serial_device *serial, char c) {
+ 
+ static int _uart_getc(struct rt_serial_device *serial) {
+   // feed the preset commands first, then switch to manual input
+-  static const char *p = "help\ndate\nversion\nfree\nps\npwd\nls\nmemtrace\nam_hello\n";
++  static const char *p = "help\ndate\nversion\nfree\nps\npwd\nls\nmemtrace\n";
+   if (*p != '\0') return *(p ++);
+   // getch() returns 0xff when no data; rt-thread serial expects -1
+   char ch = getch();
+-- 
+2.34.1
+

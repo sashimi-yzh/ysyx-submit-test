@@ -1,0 +1,28 @@
+From de1640eb88e126d1508d708c33c363b7fafc14d7 Mon Sep 17 00:00:00 2001
+From: "24110012-Wang, Yuan" <hallo_sun@hotmail.com>
+Date: Sat, 5 Dec 2026 23:28:30 +0800
+Subject: [PATCH] [soc] add fceux back to soc build
+
+Signed-off-by: 24110012-Wang, Yuan <hallo_sun@hotmail.com>
+---
+ bsp/abstract-machine/integrate-am-apps.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/bsp/abstract-machine/integrate-am-apps.py b/bsp/abstract-machine/integrate-am-apps.py
+index 2f1e163..e5977e9 100644
+--- a/bsp/abstract-machine/integrate-am-apps.py
++++ b/bsp/abstract-machine/integrate-am-apps.py
+@@ -33,8 +33,8 @@ if ARCH.endswith("-npc"):
+       AM_KERNELS_HOME / "benchmarks" / "microbench",
+     ]
+ # ysyxsoc copies .text from SPI flash via XIP (slow): drop fceux (~220KB text + ~2MB ROM)
+-elif ARCH.endswith("-ysyxsoc"):
+-    app_dir_list = [d for d in app_dir_list if d.name != "fceux-am"]
++# elif ARCH.endswith("-ysyxsoc"):
++#    app_dir_list = [d for d in app_dir_list if d.name != "fceux-am"]
+ 
+ Path("build").mkdir(exist_ok=True)
+ am_app_mk_fp = open(f"build/{ARCH}/am-apps.mk", "w")
+-- 
+2.34.1
+
