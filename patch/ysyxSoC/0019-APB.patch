@@ -1,0 +1,27 @@
+From 5911b58b3bc65bfb3e0d64037e5d0aa8b6afc453 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 17 Sep 2026 20:27:09 +0800
+Subject: [PATCH 19/23] =?UTF-8?q?=E8=B0=83=E6=95=B4=20APB=20=E9=BB=98?=
+ =?UTF-8?q?=E8=AE=A4=E6=97=B6=E9=92=9F=E6=AF=94=E7=8E=87?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/apb_delayer.v | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/perip/amba/apb_delayer.v b/perip/amba/apb_delayer.v
+index 049ff255e53eb820186088afa0299d590fe80cfb..a1b1939a6a0f332af8c5e88cf44a3ae9e847058c 100644
+--- a/perip/amba/apb_delayer.v
++++ b/perip/amba/apb_delayer.v
+@@ -1,5 +1,5 @@
+ module apb_delayer #(
+-    parameter real CLK_RATE = 5,
++    parameter real CLK_RATE = 5.37247,
+     parameter [31:0] ACCURACY = 1 << 10
+ ) (
+     input         clock,
+-- 
+2.43.0
+

@@ -1,0 +1,47 @@
+From 78822223e0edf6f163e5f33466700dc069fd7af1 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 16 Jul 2026 11:26:43 +0800
+Subject: [PATCH 01/23] =?UTF-8?q?=E6=8E=A5=E5=85=A5=20ysyx=5F25080230=20CP?=
+ =?UTF-8?q?U?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .gitignore    | 1 +
+ src/CPU.scala | 4 ++--
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/.gitignore b/.gitignore
+index 3c0160d0487543ea70afd8f6ba701ef304400f82..315db007ed7a86aaee6b228e40cefd552987beef 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,2 +1,3 @@
+ build/
+ out/
++patch/firtool/
+diff --git a/src/CPU.scala b/src/CPU.scala
+index 7559195f5f7c3e254e6273a714696e2e9b499616..cf2d96773e619bbf56bc9f8a00c7835c147fb962 100644
+--- a/src/CPU.scala
++++ b/src/CPU.scala
+@@ -13,7 +13,7 @@ object CPUAXI4BundleParameters {
+   def apply() = AXI4BundleParameters(addrBits = 32, dataBits = 32, idBits = ChipLinkParam.idBits)
+ }
+ 
+-class ysyx_00000000 extends BlackBox {
++class ysyx_25080230 extends BlackBox {
+   val io = IO(new Bundle {
+     val clock = Input(Clock())
+     val reset = Input(Reset())
+@@ -35,7 +35,7 @@ class CPU(idBits: Int)(implicit p: Parameters) extends LazyModule {
+     val interrupt = IO(Input(Bool()))
+     val slave = IO(Flipped(AXI4Bundle(CPUAXI4BundleParameters())))
+ 
+-    val cpu = Module(new ysyx_00000000)
++    val cpu = Module(new ysyx_25080230)
+     cpu.io.clock := clock
+     cpu.io.reset := reset
+     cpu.io.io_interrupt := interrupt
+-- 
+2.43.0
+

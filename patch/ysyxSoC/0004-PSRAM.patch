@@ -1,0 +1,376 @@
+From 6b2e3150fc4953d0753394cdd65b65a92faa941e Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 23 Jul 2026 15:20:28 +0800
+Subject: [PATCH 04/23] =?UTF-8?q?=E4=BF=AE=E5=A4=8D=20PSRAM=20=E5=9C=B0?=
+ =?UTF-8?q?=E5=9D=80=E5=81=8F=E7=A7=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ Makefile                                |  13 ++-
+ perip/psram/efabless/EF_PSRAM_CTRL_wb.v | 117 ++++++++++++-------
+ perip/psram/psram.v                     |   2 +-
+ perip/psram/tests/psram_byte_mask_tb.sv | 147 ++++++++++++++++++++++++
+ 4 files changed, 236 insertions(+), 43 deletions(-)
+ create mode 100644 perip/psram/tests/psram_byte_mask_tb.sv
+
+diff --git a/Makefile b/Makefile
+index 70af8d704163dcc102396a82dd782bca0fffa923..27de579442fd2959da1dd34f69580cbe0a0574c1 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,5 +1,6 @@
+ V_FILE_GEN   = build/ysyxSoCTop.sv
+ V_FILE_FINAL = build/ysyxSoCFull.v
++PSRAM_TEST_BIN = build/psram_byte_mask_tb
+ SCALA_FILES = $(shell find src/ -name "*.scala")
+ 
+ # Firtool version
+@@ -18,6 +19,16 @@ $(V_FILE_FINAL): $(SCALA_FILES)
+ 
+ verilog: $(V_FILE_FINAL)
+ 
++test-psram:
++	mkdir -p build
++	iverilog -g2012 -s psram_byte_mask_tb -o $(PSRAM_TEST_BIN) \
++		perip/psram/efabless/EF_PSRAM_CTRL.v \
++		perip/psram/efabless/EF_PSRAM_CTRL_wb.v \
++		perip/psram/psram_top_apb.v \
++		perip/psram/psram.v \
++		perip/psram/tests/psram_byte_mask_tb.sv
++	vvp $(PSRAM_TEST_BIN)
++
+ clean:
+ 	-rm -rf build/
+ 
+@@ -25,4 +36,4 @@ dev-init:
+ 	git submodule update --init --recursive --depth 1
+ 	cd rocket-chip && git apply ../patch/rocket-chip.patch
+ 
+-.PHONY: verilog clean dev-init
++.PHONY: verilog test-psram clean dev-init
+diff --git a/perip/psram/efabless/EF_PSRAM_CTRL_wb.v b/perip/psram/efabless/EF_PSRAM_CTRL_wb.v
+index 784249fed35e0f168573d65b7f54d177ddec7ce2..5b5e1415c9c07bb7907230e4d6d743899d4e2101 100644
+--- a/perip/psram/efabless/EF_PSRAM_CTRL_wb.v
++++ b/perip/psram/efabless/EF_PSRAM_CTRL_wb.v
+@@ -128,6 +128,76 @@ module EF_PSRAM_CTRL_wb (
+         else
+             state <= nstate;
+ 
++    wire        write_mask_supported;
++    reg [2:0]   write_size;
++    reg [1:0]   write_offset;
++    reg [31:0]  write_data;
++
++    // Pack the selected byte lanes into the contiguous QPI write stream.
++    assign write_mask_supported = (sel_i == 4'b0000) |
++                                  (sel_i == 4'b0001) |
++                                  (sel_i == 4'b0010) |
++                                  (sel_i == 4'b0100) |
++                                  (sel_i == 4'b1000) |
++                                  (sel_i == 4'b0011) |
++                                  (sel_i == 4'b1100) |
++                                  (sel_i == 4'b1111);
++
++    always @* begin
++        write_size   = 3'd0;
++        write_offset = 2'd0;
++        write_data   = 32'd0;
++        case(sel_i)
++            4'b0001: begin
++                write_size = 3'd1;
++                write_data = {24'd0, dat_i[7:0]};
++            end
++            4'b0010: begin
++                write_size   = 3'd1;
++                write_offset = 2'd1;
++                write_data   = {24'd0, dat_i[15:8]};
++            end
++            4'b0100: begin
++                write_size   = 3'd1;
++                write_offset = 2'd2;
++                write_data   = {24'd0, dat_i[23:16]};
++            end
++            4'b1000: begin
++                write_size   = 3'd1;
++                write_offset = 2'd3;
++                write_data   = {24'd0, dat_i[31:24]};
++            end
++            4'b0011: begin
++                write_size = 3'd2;
++                write_data = {16'd0, dat_i[15:0]};
++            end
++            4'b1100: begin
++                write_size   = 3'd2;
++                write_offset = 2'd2;
++                write_data   = {16'd0, dat_i[31:16]};
++            end
++            4'b1111: begin
++                write_size = 3'd4;
++                write_data = dat_i;
++            end
++            default: begin
++                write_size   = 3'd0;
++                write_offset = 2'd0;
++                write_data   = 32'd0;
++            end
++        endcase
++    end
++
++    wire wb_write_ignored = wb_we & ((sel_i == 4'b0000) | ~write_mask_supported);
++    wire wb_write_start   = wb_we & (sel_i != 4'b0000) & write_mask_supported;
++
++`ifndef SYNTHESIS
++    // Sparse byte masks would require multiple QPI writes.
++    always @ (posedge clk_i)
++        if((state == ST_IDLE) && wb_we && !write_mask_supported)
++            $error("PSRAM controller received unsupported write mask %b", sel_i);
++`endif
++
+     always @* begin
+         case(state)
+             ST_IDLE :
+@@ -137,50 +207,15 @@ module EF_PSRAM_CTRL_wb (
+                     nstate = ST_IDLE;
+ 
+             ST_WAIT :
+-                if((mw_done & wb_we) | (mr_done & wb_re))
++                if((mw_done & wb_we) | wb_write_ignored | (mr_done & wb_re))
+                     nstate = ST_IDLE;
+                 else
+                     nstate = ST_WAIT;
+         endcase
+     end
+ 
+-    wire [2:0]  size =  (sel_i == 4'b0001) ? 1 :
+-                        (sel_i == 4'b0010) ? 1 :
+-                        (sel_i == 4'b0100) ? 1 :
+-                        (sel_i == 4'b1000) ? 1 :
+-                        (sel_i == 4'b0011) ? 2 :
+-                        (sel_i == 4'b1100) ? 2 :
+-                        (sel_i == 4'b1111) ? 4 : 4;
+-
+-
+-
+-    wire [7:0]  byte0 = (sel_i[0])          ? dat_i[7:0]   :
+-                        (sel_i[1] & size==1)? dat_i[15:8]  :
+-                        (sel_i[2] & size==1)? dat_i[23:16] :
+-                        (sel_i[3] & size==1)? dat_i[31:24] :
+-                        (sel_i[2] & size==2)? dat_i[23:16] :
+-                        dat_i[7:0];
+-
+-    wire [7:0]  byte1 = (sel_i[1])          ? dat_i[15:8]  :
+-                        dat_i[31:24];
+-
+-    wire [7:0]  byte2 = dat_i[23:16];
+-
+-    wire [7:0]  byte3 = dat_i[31:24];
+-
+-    wire [31:0] wdata = {byte3, byte2, byte1, byte0};
+-
+-    /*
+-    wire [1:0]  waddr = (size==1 && sel_i[0]==1) ? 2'b00 :
+-                        (size==1 && sel_i[1]==1) ? 2'b01 :
+-                        (size==1 && sel_i[2]==1) ? 2'b10 :
+-                        (size==1 && sel_i[3]==1) ? 2'b11 :
+-                        (size==2 && sel_i[2]==1) ? 2'b10 :
+-                        2'b00;
+-                      */
+-
+     assign mr_rd    = ( (state==ST_IDLE ) & wb_re );
+-    assign mw_wr    = ( (state==ST_IDLE ) & wb_we );
++    assign mw_wr    = ( (state==ST_IDLE ) & wb_write_start );
+ 
+     PSRAM_READER MR (
+         .clk(clk_i),
+@@ -201,11 +236,11 @@ module EF_PSRAM_CTRL_wb (
+     PSRAM_WRITER MW (
+         .clk(clk_i),
+         .rst_n(~rst_i),
+-        .addr({adr_i[23:0]}),
++        .addr({adr_i[23:2], write_offset}),
+         .wr(mw_wr),
+-        .size(size),
++        .size(write_size),
+         .done(mw_done),
+-        .line(wdata),
++        .line(write_data),
+         .sck(mw_sck),
+         .ce_n(mw_ce_n),
+         .din(mw_din),
+@@ -224,5 +259,5 @@ module EF_PSRAM_CTRL_wb (
+ 
+     assign mw_din = din;
+     assign mr_din = din;
+-    assign ack_o = init_done & (wb_we ? mw_done : mr_done);
++    assign ack_o = init_done & (wb_we ? (mw_done | wb_write_ignored) : mr_done);
+ endmodule
+diff --git a/perip/psram/psram.v b/perip/psram/psram.v
+index 3a19f30dff51cb96fb6fa6afd64cb037acf1b52e..fa97f9f87b5bd9715cc285c784c8b74b678f5c45 100644
+--- a/perip/psram/psram.v
++++ b/perip/psram/psram.v
+@@ -98,7 +98,7 @@ module psram(
+               command_count <= 3'd1;
+             end else begin
+               spi_transaction <= 1'b0;
+-              command <= {dio_in, 4'd0};
++              command <= {4'd0, dio_in};
+               command_count <= 3'd1;
+             end
+           end else if(spi_transaction) begin
+diff --git a/perip/psram/tests/psram_byte_mask_tb.sv b/perip/psram/tests/psram_byte_mask_tb.sv
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5758cb19e37b147e13517effadb54ace5547908
+--- /dev/null
++++ b/perip/psram/tests/psram_byte_mask_tb.sv
+@@ -0,0 +1,147 @@
++`timescale 1ns/1ps
++
++module psram_byte_mask_tb;
++  localparam [31:0] BASE_ADDR = 32'h8000_0100;
++  localparam [31:0] INITIAL_DATA = 32'h1122_3344;
++  localparam [31:0] UPDATE_DATA = 32'ha1b2_c3d4;
++
++  reg         clock;
++  reg         reset;
++  reg  [31:0] in_paddr;
++  reg         in_psel;
++  reg         in_penable;
++  reg  [2:0]  in_pprot;
++  reg         in_pwrite;
++  reg  [31:0] in_pwdata;
++  reg  [3:0]  in_pstrb;
++  wire        in_pready;
++  wire [31:0] in_prdata;
++  wire        in_pslverr;
++  wire        qspi_sck;
++  wire        qspi_ce_n;
++  wire [3:0]  qspi_dio;
++
++  psram_top_apb dut (
++    .clock(clock),
++    .reset(reset),
++    .in_paddr(in_paddr),
++    .in_psel(in_psel),
++    .in_penable(in_penable),
++    .in_pprot(in_pprot),
++    .in_pwrite(in_pwrite),
++    .in_pwdata(in_pwdata),
++    .in_pstrb(in_pstrb),
++    .in_pready(in_pready),
++    .in_prdata(in_prdata),
++    .in_pslverr(in_pslverr),
++    .qspi_sck(qspi_sck),
++    .qspi_ce_n(qspi_ce_n),
++    .qspi_dio(qspi_dio)
++  );
++
++  psram memory (
++    .sck(qspi_sck),
++    .ce_n(qspi_ce_n),
++    .dio(qspi_dio)
++  );
++
++  initial clock = 1'b0;
++  always #5 clock = ~clock;
++
++  task automatic apb_write(
++    input [31:0] address,
++    input [31:0] data,
++    input [3:0] strobe
++  );
++    begin
++      @(negedge clock);
++      in_paddr   = address;
++      in_psel    = 1'b1;
++      in_penable = 1'b0;
++      in_pwrite  = 1'b1;
++      in_pwdata  = data;
++      in_pstrb   = strobe;
++      @(negedge clock);
++      in_penable = 1'b1;
++      while(!in_pready)
++        @(posedge clock);
++      @(negedge clock);
++      in_psel    = 1'b0;
++      in_penable = 1'b0;
++      in_pwrite  = 1'b0;
++      in_pstrb   = 4'b0000;
++    end
++  endtask
++
++  task automatic apb_read(
++    input  [31:0] address,
++    output [31:0] data
++  );
++    begin
++      @(negedge clock);
++      in_paddr   = address;
++      in_psel    = 1'b1;
++      in_penable = 1'b0;
++      in_pwrite  = 1'b0;
++      in_pstrb   = 4'b0000;
++      @(negedge clock);
++      in_penable = 1'b1;
++      while(!in_pready)
++        @(posedge clock);
++      #1 data = in_prdata;
++      @(negedge clock);
++      in_psel    = 1'b0;
++      in_penable = 1'b0;
++    end
++  endtask
++
++  task automatic check_mask(
++    input integer index,
++    input [3:0] strobe,
++    input [31:0] expected
++  );
++    reg [31:0] address;
++    reg [31:0] actual;
++    begin
++      address = BASE_ADDR + index * 4;
++      apb_write(address, INITIAL_DATA, 4'b1111);
++      apb_write(address, UPDATE_DATA, strobe);
++      apb_read(address, actual);
++      if(actual !== expected)
++        $fatal(1,
++          "mask %b at %h: expected %h, got %h",
++          strobe, address, expected, actual);
++    end
++  endtask
++
++  initial begin
++    reset      = 1'b1;
++    in_paddr   = 32'd0;
++    in_psel    = 1'b0;
++    in_penable = 1'b0;
++    in_pprot   = 3'b000;
++    in_pwrite  = 1'b0;
++    in_pwdata  = 32'd0;
++    in_pstrb   = 4'b0000;
++
++    repeat(4) @(posedge clock);
++    reset = 1'b0;
++
++    check_mask(0, 4'b0001, 32'h1122_33d4);
++    check_mask(1, 4'b0010, 32'h1122_c344);
++    check_mask(2, 4'b0100, 32'h11b2_3344);
++    check_mask(3, 4'b1000, 32'ha122_3344);
++    check_mask(4, 4'b0011, 32'h1122_c3d4);
++    check_mask(5, 4'b1100, 32'ha1b2_3344);
++    check_mask(6, 4'b1111, 32'ha1b2_c3d4);
++    check_mask(7, 4'b0000, INITIAL_DATA);
++
++    $display("PASS: PSRAM byte-mask writes");
++    $finish;
++  end
++
++  initial begin
++    #200000;
++    $fatal(1, "timeout waiting for PSRAM transactions");
++  end
++endmodule
+-- 
+2.43.0
+

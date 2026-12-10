@@ -1,0 +1,143 @@
+From 01dafcb5cd3e37a06768b81bdf605d217b45661c Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Sun, 23 Aug 2026 22:50:31 +0800
+Subject: [PATCH 12/23] =?UTF-8?q?=E5=AE=9E=E7=8E=B0=20APB=20=E8=AE=BF?=
+ =?UTF-8?q?=E9=97=AE=E5=BB=B6=E8=BF=9F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/apb_delayer.v | 113 +++++++++++++++++++++++++++++----------
+ 1 file changed, 84 insertions(+), 29 deletions(-)
+
+diff --git a/perip/amba/apb_delayer.v b/perip/amba/apb_delayer.v
+index c0d207643097c17c19adeaa41fd523e83c4197c1..16c108e519bab5bfd325791f33349bc9b216a972 100644
+--- a/perip/amba/apb_delayer.v
++++ b/perip/amba/apb_delayer.v
+@@ -1,38 +1,93 @@
+-module apb_delayer(
+-  input         clock,
+-  input         reset,
+-  input  [31:0] in_paddr,
+-  input         in_psel,
+-  input         in_penable,
+-  input  [2:0]  in_pprot,
+-  input         in_pwrite,
+-  input  [31:0] in_pwdata,
+-  input  [3:0]  in_pstrb,
+-  output        in_pready,
+-  output [31:0] in_prdata,
+-  output        in_pslverr,
+-
+-  output [31:0] out_paddr,
+-  output        out_psel,
+-  output        out_penable,
+-  output [2:0]  out_pprot,
+-  output        out_pwrite,
+-  output [31:0] out_pwdata,
+-  output [3:0]  out_pstrb,
+-  input         out_pready,
+-  input  [31:0] out_prdata,
+-  input         out_pslverr
++module apb_delayer #(
++    parameter real CLK_RATE = 5,
++    parameter [31:0] ACCURACY = 1 << 10
++) (
++    input         clock,
++    input         reset,
++    input  [31:0] in_paddr,
++    input         in_psel,
++    input         in_penable,
++    input  [ 2:0] in_pprot,
++    input         in_pwrite,
++    input  [31:0] in_pwdata,
++    input  [ 3:0] in_pstrb,
++    output        in_pready,
++    output [31:0] in_prdata,
++    output        in_pslverr,
++
++    output [31:0] out_paddr,
++    output        out_psel,
++    output        out_penable,
++    output [ 2:0] out_pprot,
++    output        out_pwrite,
++    output [31:0] out_pwdata,
++    output [ 3:0] out_pstrb,
++    input         out_pready,
++    input  [31:0] out_prdata,
++    input         out_pslverr
+ );
+ 
++  localparam [31:0] STEP = $rtoi(CLK_RATE * ACCURACY + 0.5);
++  localparam [31:0] ACCURACY_STRB = ~(ACCURACY - 1);
++  localparam [1:0] IDLE = 2'd0, ACCESS = 2'd1, DELAY = 2'd2, RESP = 2'd3;
++
++  reg [31:0] delay_cnt_q;
++  reg [31:0] delay_cnt_d;
++  reg [ 1:0] state_q;
++  reg [ 1:0] state_d;
++
++  reg [31:0] apb_rdata;
++  reg        apb_slverr;
++
++  always @(posedge clock or posedge reset) begin
++    if (reset) state_q <= IDLE;
++    else state_q <= state_d;
++  end
++  always @(*) begin
++    state_d = state_q;
++    case (state_q)
++      IDLE: if (in_psel && !in_penable) state_d = ACCESS;
++      ACCESS: if (out_pready) state_d = DELAY;
++      DELAY: if ((delay_cnt_q & ACCURACY_STRB) == 0) state_d = RESP;
++      RESP: state_d = IDLE;
++      default: state_d = IDLE;
++    endcase
++  end
++
++  // 用定点计数模拟慢设备时钟，计入下游等待时间。
++  always @(posedge clock or posedge reset) begin
++    if (reset) delay_cnt_q <= 32'b0;
++    else delay_cnt_q <= delay_cnt_d;
++  end
++  always @(*) begin
++    delay_cnt_d = delay_cnt_q;
++    case (state_q)
++      IDLE: if (in_psel) delay_cnt_d = delay_cnt_q + STEP;
++      ACCESS: if (!out_pready) delay_cnt_d = delay_cnt_q + STEP;
++      DELAY: delay_cnt_d = delay_cnt_q - ACCURACY;
++      RESP: delay_cnt_d = 32'b0;
++      default: delay_cnt_d = 32'b0;
++    endcase
++  end
++
++  // 延迟期间保留下游握手时的响应。
++  always @(posedge clock) begin
++    if (state_q == ACCESS && out_pready) begin
++      apb_rdata  <= out_prdata;
++      apb_slverr <= out_pslverr;
++    end
++  end
++
+   assign out_paddr   = in_paddr;
+-  assign out_psel    = in_psel;
+-  assign out_penable = in_penable;
++  assign out_psel    = (state_q == IDLE && in_psel) || (state_q == ACCESS);
++  assign out_penable = (state_q == ACCESS);
+   assign out_pprot   = in_pprot;
+   assign out_pwrite  = in_pwrite;
+   assign out_pwdata  = in_pwdata;
+   assign out_pstrb   = in_pstrb;
+-  assign in_pready   = out_pready;
+-  assign in_prdata   = out_prdata;
+-  assign in_pslverr  = out_pslverr;
++
++  assign in_pready   = (state_q == RESP);
++  assign in_prdata   = apb_rdata;
++  assign in_pslverr  = apb_slverr;
+ 
+ endmodule
+-- 
+2.43.0
+

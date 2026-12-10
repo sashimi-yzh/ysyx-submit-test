@@ -1,0 +1,42 @@
+From 26a9a1f273a46a3d79afba0c5f9270d4c361ff7a Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Tue, 8 Dec 2026 21:24:30 +0800
+Subject: [PATCH 4/4] =?UTF-8?q?=E4=BF=AE=E5=A4=8D=E4=B8=8A=E4=B8=8B?=
+ =?UTF-8?q?=E6=96=87=E5=88=87=E6=8D=A2=E5=87=BD=E6=95=B0=E7=9A=84=E5=A3=B0?=
+ =?UTF-8?q?=E6=98=8E=E9=A1=BA=E5=BA=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ bsp/abstract-machine/src/context.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/bsp/abstract-machine/src/context.c b/bsp/abstract-machine/src/context.c
+index d39a27435c1e430880e6b1b79ef13c196ffd06e2..a250b38fd3ade3d259fced6afdf5b47ac347d062 100644
+--- a/bsp/abstract-machine/src/context.c
++++ b/bsp/abstract-machine/src/context.c
+@@ -23,16 +23,16 @@ void __am_cte_init() {
+   cte_init(ev_handler);
+ }
+ 
+-void rt_hw_context_switch_to(rt_ubase_t to) {
+-  rt_hw_context_switch(0, to);
+-}
+-
+ void rt_hw_context_switch(rt_ubase_t from, rt_ubase_t to) {
+   switch_from = (Context **)from;
+   switch_to = (Context **)to;
+   yield();
+ }
+ 
++void rt_hw_context_switch_to(rt_ubase_t to) {
++  rt_hw_context_switch(0, to);
++}
++
+ void rt_hw_context_switch_interrupt(void *context, rt_ubase_t from, rt_ubase_t to, struct rt_thread *to_thread) {
+   assert(0);
+ }
+-- 
+2.43.0
+

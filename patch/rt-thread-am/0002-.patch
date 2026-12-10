@@ -1,0 +1,29 @@
+From 84a9c8738fde8bfaa0d4c5323a3daeb4d58b15bc Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Sat, 4 Oct 2025 10:47:29 +0800
+Subject: [PATCH 2/4] =?UTF-8?q?=E6=89=A7=E8=A1=8C=E9=A2=84=E8=AE=BE?=
+ =?UTF-8?q?=E5=91=BD=E4=BB=A4=E5=90=8E=E8=AF=BB=E5=8F=96=E4=B8=B2=E5=8F=A3?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ bsp/abstract-machine/src/uart.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bsp/abstract-machine/src/uart.c b/bsp/abstract-machine/src/uart.c
+index e4eb866895aa7b8ac475b56532bebfe92ef6159a..2450e29698725e3fc9fad265d2cdcd386b081459 100644
+--- a/bsp/abstract-machine/src/uart.c
++++ b/bsp/abstract-machine/src/uart.c
+@@ -38,7 +38,7 @@ static int _uart_putc(struct rt_serial_device *serial, char c) {
+ 
+ static int _uart_getc(struct rt_serial_device *serial) {
+   static const char *p = "help\ndate\nversion\nfree\nps\npwd\nls\nmemtrace\nmemcheck\nutest_list\n";
+-  return (*p != '\0' ? *(p ++) : -1);
++  return (*p != '\0' ? *(p ++) : io_read(AM_UART_RX).data);
+ }
+ 
+ const struct rt_uart_ops _uart_ops = {
+-- 
+2.43.0
+

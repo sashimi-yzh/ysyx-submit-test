@@ -1,0 +1,15 @@
+# 从源码目录逐级向上查找各项目生成的编译数据库。
+CompileFlags:
+  CompilationDatabase: Ancestors
+---
+# RT-Thread 的内核与组件源码位于 BSP 目录之外。
+If:
+  PathMatch: rt-thread-am/(src|components|include)/.*
+CompileFlags:
+  CompilationDatabase: rt-thread-am/bsp/abstract-machine/build
+---
+# NVBoard 的库源码由 NPC 的 SoC 模型编译。
+If:
+  PathMatch: nvboard/(src|include)/.*
+CompileFlags:
+  CompilationDatabase: npc/build

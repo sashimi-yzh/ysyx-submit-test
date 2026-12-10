@@ -1,0 +1,12 @@
+/* 动态库只导出 runner 使用的 C ABI 符号。 */
+{
+  global:
+    rv_sim_create_with_image;
+    rv_sim_execute_instruction;
+    rv_sim_read_register;
+    rv_sim_read_memory;
+    rv_sim_destroy;
+  /* 其余 C++ 和 Verilator 符号保持库内可见。 */
+  local:
+    *;
+};

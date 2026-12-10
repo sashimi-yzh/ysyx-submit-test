@@ -1,0 +1,7 @@
+{
+  "files.watcherExclude": {
+    "**/ysyxSoC/**/target/**": true,
+    "**/target/**": true
+  },
+  "metals.customProjectRoot": "ysyxSoC"
+}

@@ -1,0 +1,21 @@
+[submodule "rt-thread-am"]
+	path = rt-thread-am
+	url = https://github.com/NJU-ProjectN/rt-thread-am.git
+[submodule "ysyxSoC"]
+	path = ysyxSoC
+	url = https://github.com/OSCPU/ysyxSoC.git
+[submodule "fceux-am"]
+	path = fceux-am
+	url = https://github.com/NJU-ProjectN/fceux-am.git
+[submodule "NJU-ProjectN/am-kernels"]
+	path = am-kernels
+	url = https://github.com/NJU-ProjectN/am-kernels.git
+[submodule "NJU-ProjectN/nvboard"]
+	path = nvboard
+	url = https://github.com/NJU-ProjectN/nvboard.git
+[submodule "yosys-sta"]
+	path = yosys-sta
+	url = https://github.com/OSCPU/yosys-sta.git
+[submodule "spike"]
+	path = spike
+	url = https://github.com/riscv-software-src/riscv-isa-sim

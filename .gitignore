@@ -1,0 +1,12 @@
+build/
+__pycache__/
+*.pyc
+compile_commands.json
+*.o
+*.d
+*.so
+*.fst
+*.vcd
+.cache/
+/.slang/local/
+/.metals/

@@ -1,0 +1,290 @@
+From c933280cc7e12747ed4346676d534f3c798f6f9c Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Tue, 8 Dec 2026 15:42:35 +0800
+Subject: [PATCH 1/1] =?UTF-8?q?=E6=8E=A5=E5=85=A5=20Spike=20=E5=8F=82?=
+ =?UTF-8?q?=E8=80=83=E6=A8=A1=E5=9E=8B=E5=8F=8A=E9=99=B7=E9=98=B1=E4=BF=A1?=
+ =?UTF-8?q?=E5=8F=B7?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ runner/Makefile    |  24 ++++++
+ runner/exports.map |  11 +++
+ runner/model.cc    | 196 +++++++++++++++++++++++++++++++++++++++++++++
+ runner/model.mk    |  11 +++
+ 4 files changed, 242 insertions(+)
+ create mode 100644 runner/Makefile
+ create mode 100644 runner/exports.map
+ create mode 100644 runner/model.cc
+ create mode 100644 runner/model.mk
+
+diff --git a/runner/Makefile b/runner/Makefile
+new file mode 100644
+index 0000000000000000000000000000000000000000..d2683624b61154acdef81214110033087ea19f23
+--- /dev/null
++++ b/runner/Makefile
+@@ -0,0 +1,24 @@
++ISA ?= riscv32e
++PLATFORM ?= core
++BUILD_DIR := $(CURDIR)/build/$(ISA)-$(PLATFORM)
++RUNNER_INCLUDE ?= $(CURDIR)/../riscv-runner/api/include
++
++ifeq ($(ISA),riscv32)
++SPIKE_RVE := 0
++else ifeq ($(ISA),riscv32e)
++SPIKE_RVE := 1
++else
++$(error Spike requires ISA=riscv32 or ISA=riscv32e)
++endif
++ifneq ($(PLATFORM),core)
++$(error Spike requires PLATFORM=core)
++endif
++
++.PHONY: build
++build: $(BUILD_DIR)/Makefile
++	@$(MAKE) -C "$(BUILD_DIR)" -f Makefile -f "$(CURDIR)/runner/model.mk" \
++	  SPIKE_RVE=$(SPIKE_RVE) RUNNER_INCLUDE="$(abspath $(RUNNER_INCLUDE))" spike.so
++
++$(BUILD_DIR)/Makefile: configure
++	@mkdir -p "$(@D)"
++	@cd "$(@D)" && "$(CURDIR)/configure"
+diff --git a/runner/exports.map b/runner/exports.map
+new file mode 100644
+index 0000000000000000000000000000000000000000..a6a4e0625aa9f18209087d34a937b75aaf4de97b
+--- /dev/null
++++ b/runner/exports.map
+@@ -0,0 +1,11 @@
++{
++  global:
++    rv_sim_create_with_image;
++    rv_sim_execute_instruction;
++    rv_sim_execute_behavior;
++    rv_sim_read_register;
++    rv_sim_read_memory;
++    rv_sim_destroy;
++  local:
++    *;
++};
+diff --git a/runner/model.cc b/runner/model.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6650e65794503ce80a570a009a9a6ba2e0026ee
+--- /dev/null
++++ b/runner/model.cc
+@@ -0,0 +1,196 @@
++#include "config.h"
++#include "devices.h"
++#include "encoding.h"
++#include "mmu.h"
++#include "processor.h"
++#include "riscv_sim_api.h"
++#include "simif.h"
++#include "trap.h"
++
++#include <cerrno>
++#include <cstdio>
++#include <iostream>
++#include <memory>
++
++namespace {
++constexpr uint32_t ram_base = 0x80000000;
++constexpr uint32_t ram_size = 0x08000000;
++constexpr uint32_t uart_base = 0x10000000;
++constexpr uint32_t uart_size = 0x1000;
++constexpr const char *isa = SPIKE_RVE ? "rv32e_zicsr_zifencei" : "rv32i_zicsr_zifencei";
++constexpr unsigned gpr_count = SPIKE_RVE ? 16 : 32;
++using LogFile = std::unique_ptr<FILE, int (*)(FILE *)>;
++
++bool is_fence_i(uint32_t instruction) {
++  return (instruction & MASK_FENCE_I) == MATCH_FENCE_I;
++}
++} // namespace
++
++struct rv_sim_model : simif_t {
++  explicit rv_sim_model(LogFile log)
++      : log(std::move(log)), cpu(isa, "m", &cfg, this, 0, false, this->log.get(), std::cerr) {
++    harts.emplace(cpu.get_id(), &cpu);
++    auto *state = cpu.get_state();
++    state->pc = static_cast<int32_t>(ram_base);
++    // AM 启动时读取 core 平台的硬件标识。
++    state->add_csr(CSR_MVENDORID, std::make_shared<const_csr_t>(&cpu, CSR_MVENDORID, 0x79737978));
++    state->add_csr(CSR_MARCHID, std::make_shared<const_csr_t>(&cpu, CSR_MARCHID, 25080230));
++    cpu.enable_log_commits();
++  }
++
++  char *addr_to_mem(reg_t addr) override {
++    return addr - ram_base < ram_size ? ram.contents(addr - ram_base) : nullptr;
++  }
++  bool mmio_load(reg_t, size_t, uint8_t *) override { return false; }
++  bool mmio_store(reg_t, size_t, const uint8_t *) override { return false; }
++  void proc_reset(unsigned) override {}
++  const cfg_t &get_cfg() const override { return cfg; }
++  const std::map<size_t, processor_t *> &get_harts() const override { return harts; }
++  const char *get_symbol(uint64_t) override { return nullptr; }
++
++  cfg_t cfg;
++  mem_t ram{ram_size};
++  std::map<size_t, processor_t *> harts;
++  LogFile log;
++  processor_t cpu;
++  uint64_t instid = 0;
++};
++
++rv_sim_model_t *rv_sim_create_with_image(const rv_sim_runtime_config_t *config,
++                                        const void *image, size_t size) {
++  if (config->role != RV_SIM_ROLE_REF || size > ram_size)
++    return nullptr;
++
++  // 提交日志供适配器读取，Spike 的文本日志直接丢弃。
++  LogFile log(std::fopen("/dev/null", "w"), std::fclose);
++  if (!log)
++    return nullptr;
++
++  auto model = std::make_unique<rv_sim_model>(std::move(log));
++  model->ram.store(0, size, static_cast<const uint8_t *>(image));
++  return model.release();
++}
++
++int rv_sim_execute_instruction(rv_sim_model_t *model, rv_sim_retire_trace_t *out) {
++  auto &cpu = model->cpu;
++  auto *state = cpu.get_state();
++  *out = {};
++  out->pc = static_cast<uint32_t>(state->pc);
++  out->instid = ++model->instid;
++
++  // 取指异常发生在 Spike 清理提交日志之前。
++  state->log_reg_write.clear();
++  state->log_mem_read.clear();
++  state->log_mem_write.clear();
++  try {
++    out->instr = cpu.get_mmu()->access_icache(state->pc)->data.insn.bits();
++  } catch (trap_t &) {
++    // step() 负责执行实际的异常入口并更新 CSR。
++  }
++  cpu.step(1);
++
++  // M 模式异常入口会同时写 mepc 和 mcause，提交日志也保留同值写入。
++  constexpr auto csr_log_key = [](reg_t csr) { return (csr << 4) | 4; };
++  out->trap_taken = state->log_reg_write.contains(csr_log_key(CSR_MEPC)) &&
++                    state->log_reg_write.contains(csr_log_key(CSR_MCAUSE));
++
++  for (const auto &[key, value] : state->log_reg_write) {
++    if (key != 0 && (key & 0xf) == 0) {
++      out->gpr_we = 1;
++      out->gpr_waddr = key >> 4;
++      out->gpr_wdata = static_cast<uint32_t>(value.v[0]);
++    }
++  }
++
++  if (!state->log_mem_write.empty()) {
++    const auto &[addr, value, size] = state->log_mem_write.front();
++    out->mem_op = RV_SIM_MEM_WRITE;
++    out->mem_addr = static_cast<uint32_t>(addr);
++    out->mem_size = size;
++    out->mem_data = static_cast<uint32_t>(value);
++  } else if (!state->log_mem_read.empty()) {
++    const auto &[addr, value, size] = state->log_mem_read.front();
++    uint32_t bytes = 0;
++    out->mem_op = RV_SIM_MEM_READ;
++    out->mem_addr = static_cast<uint32_t>(addr);
++    out->mem_size = size;
++    // Spike 的提交日志只记录读地址和宽度，core 的读数据来自 RAM。
++    model->ram.load(out->mem_addr - reg_t(ram_base), size, reinterpret_cast<uint8_t *>(&bytes));
++    out->mem_data = from_le(bytes);
++  }
++
++  if (out->instr == MATCH_EBREAK && cpu.get_csr(CSR_MCAUSE) == CAUSE_BREAKPOINT)
++    cpu.put_csr(CSR_MTVAL, 0); // AM 的 EBREAK 退出约定。
++
++  const auto next_pc = static_cast<uint32_t>(state->pc);
++  if (next_pc != out->pc + 4 || is_fence_i(out->instr)) {
++    out->redirect_valid = 1;
++    out->redirect_target_pc = next_pc;
++  }
++
++  out->csr = {
++      static_cast<uint32_t>(cpu.get_csr(CSR_MSTATUS)),
++      static_cast<uint32_t>(cpu.get_csr(CSR_MTVEC)),
++      static_cast<uint32_t>(cpu.get_csr(CSR_MEPC)),
++      static_cast<uint32_t>(cpu.get_csr(CSR_MCAUSE)),
++      static_cast<uint32_t>(cpu.get_csr(CSR_MTVAL)),
++  };
++  return 0;
++}
++
++int rv_sim_execute_behavior(rv_sim_model_t *model, const rv_sim_retire_trace_t *trace) {
++  if (trace->gpr_we && trace->gpr_waddr >= gpr_count)
++    return EINVAL;
++
++  if (trace->mem_op == RV_SIM_MEM_WRITE) {
++    const auto size = trace->mem_size;
++    const auto addr = trace->mem_addr;
++    if (size != 1 && size != 2 && size != 4)
++      return EINVAL;
++    // UART 写入已由 DUT 完成，REF 只回放 RAM 写入。
++    if (addr - uart_base > uart_size - size) {
++      const uint32_t bytes = to_le(trace->mem_data);
++      if (!model->ram.store(addr - reg_t(ram_base), size, reinterpret_cast<const uint8_t *>(&bytes)))
++        return EINVAL;
++    }
++  }
++
++  auto &cpu = model->cpu;
++  auto *state = cpu.get_state();
++  if (trace->gpr_we)
++    state->XPR.write(trace->gpr_waddr, static_cast<int32_t>(trace->gpr_wdata));
++  cpu.put_csr(CSR_MSTATUS, trace->csr.mstatus);
++  cpu.put_csr(CSR_MTVEC, trace->csr.mtvec);
++  cpu.put_csr(CSR_MEPC, trace->csr.mepc);
++  cpu.put_csr(CSR_MCAUSE, trace->csr.mcause);
++  cpu.put_csr(CSR_MTVAL, trace->csr.mtval);
++  state->pc = static_cast<int32_t>(trace->redirect_valid ? trace->redirect_target_pc : trace->pc + 4);
++  if (is_fence_i(trace->instr))
++    cpu.get_mmu()->flush_icache();
++  ++model->instid;
++  return 0;
++}
++
++int rv_sim_read_register(rv_sim_model_t *model, rv_sim_reg_kind_t kind,
++                        uint32_t index, uint64_t *out) {
++  const auto *state = model->cpu.get_state();
++  switch (kind) {
++  case RV_SIM_REG_PC:
++    *out = static_cast<uint32_t>(state->pc);
++    return 0;
++  case RV_SIM_REG_GPR:
++    if (index >= gpr_count)
++      return EINVAL;
++    *out = static_cast<uint32_t>(state->XPR[index]);
++    return 0;
++  }
++  return EINVAL;
++}
++
++int rv_sim_read_memory(rv_sim_model_t *model, uint64_t addr, void *buffer, size_t size) {
++  return model->ram.load(addr - ram_base, size, static_cast<uint8_t *>(buffer)) ? 0 : EFAULT;
++}
++
++void rv_sim_destroy(rv_sim_model_t *model) {
++  delete model;
++}
+diff --git a/runner/model.mk b/runner/model.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..008dc209f9965cff9be71cf67d020cf5e097e524
+--- /dev/null
++++ b/runner/model.mk
+@@ -0,0 +1,11 @@
++spike_model_libs := libriscv.a libdisasm.a libfesvr.a libsoftfloat.a libfdt.a
++spike_model_exports := $(src_dir)/runner/exports.map
++
++spike.so: runner-model.o $(spike_model_libs) $(spike_model_exports) $(src_dir)/runner/model.mk
++	$(CXX) $(all-link-flags) -shared -Wl,--version-script=$(spike_model_exports) -Wl,-z,defs \
++	  -o $@ runner-model.o -Wl,--start-group $(spike_model_libs) -Wl,--end-group $(LIBS)
++
++runner-model.o: $(src_dir)/runner/model.cc $(src_dir)/runner/Makefile $(src_dir)/runner/model.mk config.h
++	$(COMPILE) -I"$(RUNNER_INCLUDE)" -DSPIKE_RVE=$(SPIKE_RVE) -c $< -o $@
++
++-include runner-model.d
+-- 
+2.43.0
+

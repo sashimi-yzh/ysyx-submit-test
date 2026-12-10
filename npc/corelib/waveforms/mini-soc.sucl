@@ -1,0 +1,118 @@
+# Surfer 命令脚本，按总线、流水线和退休事件组织最小平台波形。
+variable_add TOP.clk_i
+variable_add TOP.rst_ni
+
+variable_add TOP.riscv_core_sim.dmem_bus.rsp_payload.error
+item_focus c_TOP.riscv_core_sim.dmem_bus.rsp_payload.error
+group_marked Core
+item_focus d_TOP.riscv_core_sim.dmem_bus.rsp_payload.error
+group_marked CoreBus
+item_focus e_TOP.riscv_core_sim.dmem_bus.rsp_payload.error
+group_marked Data_CoreBus
+item_focus f_TOP.riscv_core_sim.dmem_bus.rsp_payload.error
+group_marked rsp_payload
+group_fold_recursive
+
+item_focus e_Data_CoreBus
+variable_add TOP.riscv_core_sim.dmem_bus.rsp_valid
+variable_add TOP.riscv_core_sim.dmem_bus.rsp_ready
+item_focus e_Data_CoreBus
+variable_add TOP.riscv_core_sim.dmem_bus.req_payload.size
+item_focus f_TOP.riscv_core_sim.dmem_bus.req_payload.size
+group_marked req_payload
+group_fold_recursive
+item_focus e_Data_CoreBus
+variable_add TOP.riscv_core_sim.dmem_bus.req_valid
+variable_add TOP.riscv_core_sim.dmem_bus.req_ready
+item_focus e_Data_CoreBus
+group_fold_recursive
+
+item_focus d_CoreBus
+variable_add TOP.riscv_core_sim.imem_bus.rsp_payload.error
+item_focus e_TOP.riscv_core_sim.imem_bus.rsp_payload.error
+group_marked Instruction_CoreBus
+item_focus f_TOP.riscv_core_sim.imem_bus.rsp_payload.error
+group_marked rsp_payload
+group_fold_recursive
+item_focus e_Instruction_CoreBus
+variable_add TOP.riscv_core_sim.imem_bus.req_valid
+variable_add TOP.riscv_core_sim.imem_bus.req_ready
+variable_add TOP.riscv_core_sim.imem_bus.rsp_valid
+variable_add TOP.riscv_core_sim.imem_bus.rsp_ready
+item_focus e_Instruction_CoreBus
+group_fold_recursive
+item_focus d_CoreBus
+group_fold_recursive
+
+item_focus c_Core
+variable_add TOP.riscv_core_sim.u_core_impl.serialize_ready
+item_focus d_TOP.riscv_core_sim.u_core_impl.serialize_ready
+group_marked Pipeline
+item_focus e_TOP.riscv_core_sim.u_core_impl.serialize_ready
+group_marked Pipeline_Control
+variable_add TOP.riscv_core_sim.u_core_impl.backend_flush
+variable_add TOP.riscv_core_sim.u_core_impl.resolved_redirect.valid
+variable_add TOP.riscv_core_sim.u_core_impl.resolved_redirect.target_pc
+variable_add TOP.riscv_core_sim.u_core_impl.serialize_block
+item_focus e_Pipeline_Control
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.completed.executed.instruction.meta.instid
+item_focus e_TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.completed.executed.instruction.meta.instid
+group_marked MEM_WB
+variable_add TOP.riscv_core_sim.u_core_impl.mem_result_q.valid
+variable_add TOP.riscv_core_sim.u_core_impl.mem_result_q.ready
+item_focus e_MEM_WB
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.executed.instruction.meta.instid
+item_focus e_TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.executed.instruction.meta.instid
+group_marked EX_MEM
+variable_add TOP.riscv_core_sim.u_core_impl.ex_result_q.valid
+variable_add TOP.riscv_core_sim.u_core_impl.ex_result_q.ready
+item_focus e_EX_MEM
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.executing.meta.instid
+item_focus e_TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.executing.meta.instid
+group_marked ID_EX
+variable_add TOP.riscv_core_sim.u_core_impl.id_result_q.valid
+variable_add TOP.riscv_core_sim.u_core_impl.id_result_q.ready
+item_focus e_ID_EX
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.decoded.meta.instid
+item_focus e_TOP.riscv_core_sim.u_core_impl.gen_debug.u_retire_debug.decoded.meta.instid
+group_marked IF_ID
+variable_add TOP.riscv_core_sim.u_core_impl.if_result_q.valid
+variable_add TOP.riscv_core_sim.u_core_impl.if_result_q.ready
+item_focus e_IF_ID
+group_fold_recursive
+item_focus d_Pipeline
+group_fold_recursive
+
+item_focus c_Core
+variable_add TOP.debug_retire_instr
+item_focus d_TOP.debug_retire_instr
+group_marked Retirement
+variable_add TOP.debug_retire_valid
+variable_add TOP.debug_retire_instid
+variable_add TOP.debug_retire_pc
+
+group_fold_all
+item_focus c_Core
+group_unfold_recursive
+item_focus i_Pipeline
+group_fold_recursive
+item_focus j_CoreBus
+group_fold_recursive
+item_unfocus
+
+# 显示局部信号名，所属模块由折叠分组区分。
+variable_force_name_type Local
+preference_set_clock_highlight Cycle
+zoom_to 0 20000

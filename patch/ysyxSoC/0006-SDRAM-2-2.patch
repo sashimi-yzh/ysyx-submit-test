@@ -1,0 +1,777 @@
+From 6c35f7efb1f7d32f6a5102764c566603dbd64954 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Tue, 28 Jul 2026 11:40:24 +0800
+Subject: [PATCH 06/23] =?UTF-8?q?=E6=89=A9=E5=B1=95=20SDRAM=20=E4=B8=BA=20?=
+ =?UTF-8?q?2=C3=972=20=E9=85=8D=E7=BD=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/sdram/core_sdram_axi4/README.md        |  17 +-
+ perip/sdram/core_sdram_axi4/sdram_axi.v      |   8 +-
+ perip/sdram/core_sdram_axi4/sdram_axi_core.v | 195 ++++++++-----------
+ perip/sdram/sdram.v                          |  68 +++++++
+ perip/sdram/sdram_top_apb.v                  |  16 +-
+ perip/sdram/sdram_top_axi.v                  |  10 +-
+ src/SoC.scala                                |   4 +-
+ src/device/SDRAM.scala                       |  12 +-
+ 8 files changed, 178 insertions(+), 152 deletions(-)
+
+diff --git a/perip/sdram/core_sdram_axi4/README.md b/perip/sdram/core_sdram_axi4/README.md
+index 00be309447ba3f6dc80d7a05440bafa8b5c0f539..79572b92182baf47fa7f1ac80259dc998a97c483 100644
+--- a/perip/sdram/core_sdram_axi4/README.md
++++ b/perip/sdram/core_sdram_axi4/README.md
+@@ -2,7 +2,8 @@
+ 
+ Github:   [https://github.com/ultraembedded/core_sdram_axi4](https://github.com/ultraembedded/core_sdram_axi4)
+ 
+-This IP core is that of a small, simple SDRAM controller used to interface a 32-bit AXI-4 bus to a 16-bit SDRAM chip. 
++This project adapts the controller to interface a 32-bit AXI-4 bus to a
++2-rank x32 SDRAM array built from four x16 SDRAM chips.
+ 
+ Suitable for small FPGAs which do not have a hard SDRAM macro, or where using FPGA vendor IP is not desirable.
+ 
+@@ -14,7 +15,7 @@ This IP supports supports 4 open active rows (one per bank).
+ 
+ ##### Features
+ * AXI4-Slave supporting FIXED, INCR and WRAP bursts.
+-* Support for 16-bit SDRAM parts
++* Support for four x16 SDRAM parts arranged as two x32 ranks
+ 
+ ##### Testing
+ Verified under simulation against a couple of SDRAM models and on various Xilinx FPGAs (Spartan 6, Artix 7), and against the following SDRAM parts;
+@@ -41,18 +42,18 @@ module top
+     
+     output          sdram_clk_o,
+     output          sdram_cke_o,
+-    output [1:0]    sdram_dqm_o,
++    output [3:0]    sdram_dqm_o,
+     output          sdram_cas_o,
+     output          sdram_ras_o,
+     output          sdram_we_o,
+-    output          sdram_cs_o,
++    output [1:0]    sdram_cs_o,
+     output [1:0]    sdram_ba_o,
+     output [12:0]   sdram_addr_o,
+-    inout  [15:0]   sdram_data_io
++    inout  [31:0]   sdram_data_io
+ );
+ 
+-wire [ 15:0]        sdram_data_in_w;
+-wire [ 15:0]        sdram_data_out_w;
++wire [ 31:0]        sdram_data_in_w;
++wire [ 31:0]        sdram_data_out_w;
+ wire                sdram_data_out_en_w;
+ 
+ sdram_axi
+@@ -124,7 +125,7 @@ u_clock_delay
+ );
+ 
+ genvar i;
+-for (i=0; i < 16; i = i + 1) 
++for (i=0; i < 32; i = i + 1)
+ begin
+   IOBUF 
+   #(
+diff --git a/perip/sdram/core_sdram_axi4/sdram_axi.v b/perip/sdram/core_sdram_axi4/sdram_axi.v
+index 64641f58b71d11de69d526a3e31439f0db5ea9e1..3d400c52dfedc7057c539b639f4daaded594106c 100644
+--- a/perip/sdram/core_sdram_axi4/sdram_axi.v
++++ b/perip/sdram/core_sdram_axi4/sdram_axi.v
+@@ -53,7 +53,7 @@ module sdram_axi
+     ,input  [  7:0]  inport_arlen_i
+     ,input  [  1:0]  inport_arburst_i
+     ,input           inport_rready_i
+-    ,input  [ 15:0]  sdram_data_input_i
++    ,input  [ 31:0]  sdram_data_input_i
+ 
+     // Outputs
+     ,output          inport_awready_o
+@@ -69,14 +69,14 @@ module sdram_axi
+     ,output          inport_rlast_o
+     ,output          sdram_clk_o
+     ,output          sdram_cke_o
+-    ,output          sdram_cs_o
++    ,output [  1:0]  sdram_cs_o
+     ,output          sdram_ras_o
+     ,output          sdram_cas_o
+     ,output          sdram_we_o
+-    ,output [  1:0]  sdram_dqm_o
++    ,output [  3:0]  sdram_dqm_o
+     ,output [ 12:0]  sdram_addr_o
+     ,output [  1:0]  sdram_ba_o
+-    ,output [ 15:0]  sdram_data_output_o
++    ,output [ 31:0]  sdram_data_output_o
+     ,output          sdram_data_out_en_o
+ );
+ 
+diff --git a/perip/sdram/core_sdram_axi4/sdram_axi_core.v b/perip/sdram/core_sdram_axi4/sdram_axi_core.v
+index cedbf77b2f7d0bbabb8bc956e5ad0bdd57a0b998..5add220a78a2adacc8fe8d83880f6bbbc760a1ba 100644
+--- a/perip/sdram/core_sdram_axi4/sdram_axi_core.v
++++ b/perip/sdram/core_sdram_axi4/sdram_axi_core.v
+@@ -39,10 +39,12 @@ module sdram_axi_core
+     ,input           rst_i
+     ,input  [  3:0]  inport_wr_i
+     ,input           inport_rd_i
++    /* verilator lint_off UNUSEDSIGNAL */
+     ,input  [  7:0]  inport_len_i
++    /* verilator lint_on UNUSEDSIGNAL */
+     ,input  [ 31:0]  inport_addr_i
+     ,input  [ 31:0]  inport_write_data_i
+-    ,input  [ 15:0]  sdram_data_input_i
++    ,input  [ 31:0]  sdram_data_input_i
+ 
+     // Outputs
+     ,output          inport_accept_o
+@@ -51,14 +53,14 @@ module sdram_axi_core
+     ,output [ 31:0]  inport_read_data_o
+     ,output          sdram_clk_o
+     ,output          sdram_cke_o
+-    ,output          sdram_cs_o
++    ,output [  1:0]  sdram_cs_o
+     ,output          sdram_ras_o
+     ,output          sdram_cas_o
+     ,output          sdram_we_o
+-    ,output [  1:0]  sdram_dqm_o
++    ,output [  3:0]  sdram_dqm_o
+     ,output [ 12:0]  sdram_addr_o
+     ,output [  1:0]  sdram_ba_o
+-    ,output [ 15:0]  sdram_data_output_o
++    ,output [ 31:0]  sdram_data_output_o
+     ,output          sdram_data_out_en_o
+ );
+ 
+@@ -76,25 +78,28 @@ parameter SDRAM_READ_LATENCY     = 2;
+ // Defines / Local params
+ //-----------------------------------------------------------------
+ localparam SDRAM_BANK_W          = 2;
+-localparam SDRAM_DQM_W           = 2;
++localparam SDRAM_RANK_W          = 1;
++localparam SDRAM_RANKS           = 2 ** SDRAM_RANK_W;
++localparam SDRAM_DQM_W           = 4;
+ localparam SDRAM_BANKS           = 2 ** SDRAM_BANK_W;
++localparam SDRAM_ROW_SLOTS       = SDRAM_RANKS * SDRAM_BANKS;
+ localparam SDRAM_ROW_W           = SDRAM_ADDR_W - SDRAM_COL_W - SDRAM_BANK_W;
+ localparam SDRAM_REFRESH_CNT     = 2 ** SDRAM_ROW_W;
+ localparam SDRAM_START_DELAY     = 100000 / (1000 / SDRAM_MHZ); // 100uS
+ localparam SDRAM_REFRESH_CYCLES  = (64000*SDRAM_MHZ) / SDRAM_REFRESH_CNT-1;
+ 
+-localparam CMD_W             = 4;
+-localparam CMD_NOP           = 4'b0111;
+-localparam CMD_ACTIVE        = 4'b0011;
+-localparam CMD_READ          = 4'b0101;
+-localparam CMD_WRITE         = 4'b0100;
+-localparam CMD_TERMINATE     = 4'b0110;
+-localparam CMD_PRECHARGE     = 4'b0010;
+-localparam CMD_REFRESH       = 4'b0001;
+-localparam CMD_LOAD_MODE     = 4'b0000;
++// RAS#, CAS# and WE# command encoding. CS# is controlled per rank.
++localparam CMD_W             = 3;
++localparam CMD_NOP           = 3'b111;
++localparam CMD_ACTIVE        = 3'b011;
++localparam CMD_READ          = 3'b101;
++localparam CMD_WRITE         = 3'b100;
++localparam CMD_PRECHARGE     = 3'b010;
++localparam CMD_REFRESH       = 3'b001;
++localparam CMD_LOAD_MODE     = 3'b000;
+ 
+-// Mode: Burst Length = 4 bytes, CAS=2
+-localparam MODE_REG          = {3'b000,1'b0,2'b00,3'b010,1'b0,3'b001};
++// Mode: Burst Length = 1, sequential burst, CAS=2
++localparam MODE_REG          = {3'b000,1'b0,2'b00,3'b010,1'b0,3'b000};
+ 
+ // SM states
+ localparam STATE_W           = 4;
+@@ -105,14 +110,13 @@ localparam STATE_ACTIVATE    = 4'd3;
+ localparam STATE_READ        = 4'd4;
+ localparam STATE_READ_WAIT   = 4'd5;
+ localparam STATE_WRITE0      = 4'd6;
+-localparam STATE_WRITE1      = 4'd7;
+ localparam STATE_PRECHARGE   = 4'd8;
+ localparam STATE_REFRESH     = 4'd9;
+ 
+ localparam AUTO_PRECHARGE    = 10;
+ localparam ALL_BANKS         = 10;
+ 
+-localparam SDRAM_DATA_W      = 16;
++localparam SDRAM_DATA_W      = 32;
+ 
+ localparam CYCLE_TIME_NS     = 1000 / SDRAM_MHZ;
+ 
+@@ -152,6 +156,7 @@ assign inport_accept_o    = ram_accept_w;
+ //synthesis attribute IOB of data_q is "TRUE"
+ 
+ reg [CMD_W-1:0]        command_q;
++reg [SDRAM_RANKS-1:0]  cs_q;
+ reg [SDRAM_ROW_W-1:0]  addr_q;
+ reg [SDRAM_DATA_W-1:0] data_q;
+ reg                    data_rd_en_q;
+@@ -159,16 +164,12 @@ reg [SDRAM_DQM_W-1:0]  dqm_q;
+ reg                    cke_q;
+ reg [SDRAM_BANK_W-1:0] bank_q;
+ 
+-// Buffer half word during read and write commands
+-reg [SDRAM_DATA_W-1:0] data_buffer_q;
+-reg [SDRAM_DQM_W-1:0]  dqm_buffer_q;
+-
+ wire [SDRAM_DATA_W-1:0] sdram_data_in_w;
+ 
+ reg                    refresh_q;
+ 
+-reg [SDRAM_BANKS-1:0]  row_open_q;
+-reg [SDRAM_ROW_W-1:0]  active_row_q[0:SDRAM_BANKS-1];
++reg [SDRAM_ROW_SLOTS-1:0] row_open_q;
++reg [SDRAM_ROW_W-1:0]     active_row_q[0:SDRAM_ROW_SLOTS-1];
+ 
+ reg  [STATE_W-1:0]     state_q;
+ reg  [STATE_W-1:0]     next_state_r;
+@@ -176,10 +177,20 @@ reg  [STATE_W-1:0]     target_state_r;
+ reg  [STATE_W-1:0]     target_state_q;
+ reg  [STATE_W-1:0]     delay_state_q;
+ 
+-// Address bits
+-wire [SDRAM_ROW_W-1:0]  addr_col_w  = {{(SDRAM_ROW_W-SDRAM_COL_W){1'b0}}, ram_addr_w[SDRAM_COL_W:2], 1'b0};
+-wire [SDRAM_ROW_W-1:0]  addr_row_w  = ram_addr_w[SDRAM_ADDR_W:SDRAM_COL_W+2+1];
+-wire [SDRAM_BANK_W-1:0] addr_bank_w = ram_addr_w[SDRAM_COL_W+2:SDRAM_COL_W+2-1];
++// Byte address mapping for a 32-bit channel:
++// [1:0] byte, [10:2] column, [12:11] bank, [25:13] row, [26] rank.
++wire [SDRAM_ROW_W-1:0]  addr_col_w =
++    {{(SDRAM_ROW_W-SDRAM_COL_W){1'b0}}, ram_addr_w[SDRAM_COL_W+1:2]};
++wire [SDRAM_BANK_W-1:0] addr_bank_w =
++    ram_addr_w[SDRAM_COL_W+SDRAM_BANK_W+1:SDRAM_COL_W+2];
++wire [SDRAM_ROW_W-1:0]  addr_row_w =
++    ram_addr_w[SDRAM_ADDR_W+1:SDRAM_COL_W+SDRAM_BANK_W+2];
++wire [SDRAM_RANK_W-1:0] addr_rank_w =
++    ram_addr_w[SDRAM_ADDR_W+2];
++wire [SDRAM_RANK_W+SDRAM_BANK_W-1:0] addr_row_slot_w =
++    {addr_rank_w, addr_bank_w};
++wire [SDRAM_RANKS-1:0] addr_rank_select_w =
++    ~(2'b01 << addr_rank_w);
+ 
+ //-----------------------------------------------------------------
+ // SDRAM State Machine
+@@ -220,7 +231,8 @@ begin
+         else if (ram_req_w)
+         begin
+             // Open row hit
+-            if (row_open_q[addr_bank_w] && addr_row_w == active_row_q[addr_bank_w])
++            if (row_open_q[addr_row_slot_w] &&
++                addr_row_w == active_row_q[addr_row_slot_w])
+             begin
+                 if (!ram_rd_w)
+                     next_state_r = STATE_WRITE0;
+@@ -228,7 +240,7 @@ begin
+                     next_state_r = STATE_READ;
+             end
+             // Row miss, close row, open new row
+-            else if (row_open_q[addr_bank_w])
++            else if (row_open_q[addr_row_slot_w])
+             begin
+                 next_state_r   = STATE_PRECHARGE;
+ 
+@@ -270,36 +282,13 @@ begin
+     STATE_READ_WAIT :
+     begin
+         next_state_r = STATE_IDLE;
+-
+-        // Another pending read request (with no refresh pending)
+-        if (!refresh_q && ram_req_w && ram_rd_w)
+-        begin
+-            // Open row hit
+-            if (row_open_q[addr_bank_w] && addr_row_w == active_row_q[addr_bank_w])
+-                next_state_r = STATE_READ;
+-        end
+     end
+     //-----------------------------------------
+     // STATE_WRITE0
+     //-----------------------------------------
+     STATE_WRITE0 :
+-    begin
+-        next_state_r = STATE_WRITE1;
+-    end
+-    //-----------------------------------------
+-    // STATE_WRITE1
+-    //-----------------------------------------
+-    STATE_WRITE1 :
+     begin
+         next_state_r = STATE_IDLE;
+-
+-        // Another pending write request (with no refresh pending)
+-        if (!refresh_q && ram_req_w && (ram_wr_w != 4'b0))
+-        begin
+-            // Open row hit
+-            if (row_open_q[addr_bank_w] && addr_row_w == active_row_q[addr_bank_w])
+-                next_state_r = STATE_WRITE0;
+-        end
+     end
+     //-----------------------------------------
+     // STATE_PRECHARGE
+@@ -328,7 +317,7 @@ begin
+         next_state_r = delay_state_q;
+     end
+     default:
+-        ;
++        next_state_r = STATE_IDLE;
+    endcase
+ end
+ 
+@@ -359,14 +348,6 @@ begin
+     STATE_READ_WAIT :
+     begin
+         delay_r = SDRAM_READ_LATENCY;
+-
+-        // Another pending read request (with no refresh pending)
+-        if (!refresh_q && ram_req_w && ram_rd_w)
+-        begin
+-            // Open row hit
+-            if (row_open_q[addr_bank_w] && addr_row_w == active_row_q[addr_bank_w])
+-                delay_r = 4'd0;
+-        end
+     end
+     //-----------------------------------------
+     // STATE_PRECHARGE
+@@ -483,32 +464,33 @@ always @ (posedge clk_i or posedge rst_i)
+ if (rst_i)
+ begin
+     command_q       <= CMD_NOP;
+-    data_q          <= 16'b0;
++    cs_q            <= {SDRAM_RANKS{1'b1}};
++    data_q          <= {SDRAM_DATA_W{1'b0}};
+     addr_q          <= {SDRAM_ROW_W{1'b0}};
+     bank_q          <= {SDRAM_BANK_W{1'b0}};
+     cke_q           <= 1'b0;
+     dqm_q           <= {SDRAM_DQM_W{1'b0}};
+     data_rd_en_q    <= 1'b1;
+-    dqm_buffer_q    <= {SDRAM_DQM_W{1'b0}};
+ 
+-    for (idx=0;idx<SDRAM_BANKS;idx=idx+1)
++    for (idx=0;idx<SDRAM_ROW_SLOTS;idx=idx+1)
+         active_row_q[idx] <= {SDRAM_ROW_W{1'b0}};
+ 
+-    row_open_q      <= {SDRAM_BANKS{1'b0}};
++    row_open_q      <= {SDRAM_ROW_SLOTS{1'b0}};
+ end
+ else
+ begin
++    command_q    <= CMD_NOP;
++    cs_q         <= {SDRAM_RANKS{1'b1}};
++    addr_q       <= {SDRAM_ROW_W{1'b0}};
++    bank_q       <= {SDRAM_BANK_W{1'b0}};
++    data_rd_en_q <= 1'b1;
++
+     case (state_q)
+     //-----------------------------------------
+     // STATE_IDLE / Default (delays)
+     //-----------------------------------------
+     default:
+     begin
+-        // Default
+-        command_q    <= CMD_NOP;
+-        addr_q       <= {SDRAM_ROW_W{1'b0}};
+-        bank_q       <= {SDRAM_BANK_W{1'b0}};
+-        data_rd_en_q <= 1'b1;
+     end
+     //-----------------------------------------
+     // STATE_INIT
+@@ -524,28 +506,23 @@ begin
+         // PRECHARGE
+         else if (refresh_timer_q == 40)
+         begin
+-            // Precharge all banks
+             command_q           <= CMD_PRECHARGE;
++            cs_q                <= {SDRAM_RANKS{1'b0}};
+             addr_q[ALL_BANKS]   <= 1'b1;
+         end
+         // 2 x REFRESH (with at least tREF wait)
+         else if (refresh_timer_q == 20 || refresh_timer_q == 30)
+         begin
+             command_q <= CMD_REFRESH;
++            cs_q      <= {SDRAM_RANKS{1'b0}};
+         end
+         // Load mode register
+         else if (refresh_timer_q == 10)
+         begin
+             command_q <= CMD_LOAD_MODE;
++            cs_q      <= {SDRAM_RANKS{1'b0}};
+             addr_q    <= MODE_REG;
+         end
+-        // Other cycles during init - just NOP
+-        else
+-        begin
+-            command_q   <= CMD_NOP;
+-            addr_q      <= {SDRAM_ROW_W{1'b0}};
+-            bank_q      <= {SDRAM_BANK_W{1'b0}};
+-        end
+     end
+     //-----------------------------------------
+     // STATE_ACTIVATE
+@@ -554,11 +531,12 @@ begin
+     begin
+         // Select a row and activate it
+         command_q     <= CMD_ACTIVE;
++        cs_q          <= addr_rank_select_w;
+         addr_q        <= addr_row_w;
+         bank_q        <= addr_bank_w;
+ 
+-        active_row_q[addr_bank_w]  <= addr_row_w;
+-        row_open_q[addr_bank_w]    <= 1'b1;
++        active_row_q[addr_row_slot_w]  <= addr_row_w;
++        row_open_q[addr_row_slot_w]    <= 1'b1;
+     end
+     //-----------------------------------------
+     // STATE_PRECHARGE
+@@ -568,19 +546,19 @@ begin
+         // Precharge due to refresh, close all banks
+         if (target_state_r == STATE_REFRESH)
+         begin
+-            // Precharge all banks
+             command_q           <= CMD_PRECHARGE;
++            cs_q                <= {SDRAM_RANKS{1'b0}};
+             addr_q[ALL_BANKS]   <= 1'b1;
+-            row_open_q          <= {SDRAM_BANKS{1'b0}};
++            row_open_q          <= {SDRAM_ROW_SLOTS{1'b0}};
+         end
+         else
+         begin
+-            // Precharge specific banks
+             command_q           <= CMD_PRECHARGE;
++            cs_q                <= addr_rank_select_w;
+             addr_q[ALL_BANKS]   <= 1'b0;
+             bank_q              <= addr_bank_w;
+ 
+-            row_open_q[addr_bank_w] <= 1'b0;
++            row_open_q[addr_row_slot_w] <= 1'b0;
+         end
+     end
+     //-----------------------------------------
+@@ -590,6 +568,7 @@ begin
+     begin
+         // Auto refresh
+         command_q   <= CMD_REFRESH;
++        cs_q        <= {SDRAM_RANKS{1'b0}};
+         addr_q      <= {SDRAM_ROW_W{1'b0}};
+         bank_q      <= {SDRAM_BANK_W{1'b0}};
+     end
+@@ -599,6 +578,7 @@ begin
+     STATE_READ :
+     begin
+         command_q   <= CMD_READ;
++        cs_q        <= addr_rank_select_w;
+         addr_q      <= addr_col_w;
+         bank_q      <= addr_bank_w;
+ 
+@@ -614,35 +594,19 @@ begin
+     STATE_WRITE0 :
+     begin
+         command_q       <= CMD_WRITE;
++        cs_q            <= addr_rank_select_w;
+         addr_q          <= addr_col_w;
+         bank_q          <= addr_bank_w;
+-        data_q          <= ram_write_data_w[15:0];
++        data_q          <= ram_write_data_w;
+ 
+         // Disable auto precharge (auto close of row)
+         addr_q[AUTO_PRECHARGE]  <= 1'b0;
+ 
+         // Write mask
+-        dqm_q           <= ~ram_wr_w[1:0];
+-        dqm_buffer_q    <= ~ram_wr_w[3:2];
++        dqm_q           <= ~ram_wr_w;
+ 
+         data_rd_en_q    <= 1'b0;
+     end
+-    //-----------------------------------------
+-    // STATE_WRITE1
+-    //-----------------------------------------
+-    STATE_WRITE1 :
+-    begin
+-        // Burst continuation
+-        command_q   <= CMD_NOP;
+-
+-        data_q      <= data_buffer_q;
+-
+-        // Disable auto precharge (auto close of row)
+-        addr_q[AUTO_PRECHARGE]  <= 1'b0;
+-
+-        // Write mask
+-        dqm_q       <= dqm_buffer_q;
+-    end
+     endcase
+ end
+ 
+@@ -657,22 +621,16 @@ if (rst_i)
+ else
+     rd_q    <= {rd_q[SDRAM_READ_LATENCY:0], (state_q == STATE_READ)};
+ 
+-//-----------------------------------------------------------------
+-// Data Buffer
+-//-----------------------------------------------------------------
+-
+-// Buffer upper 16-bits of write data so write command can be accepted
+-// in WRITE0. Also buffer lower 16-bits of read data.
++// Latch read data for ACK because DQ is only driven during the response window.
++reg [SDRAM_DATA_W-1:0] read_data_q;
+ always @ (posedge clk_i or posedge rst_i)
+ if (rst_i)
+-    data_buffer_q <= 16'b0;
+-else if (state_q == STATE_WRITE0)
+-    data_buffer_q <= ram_write_data_w[31:16];
++    read_data_q <= {SDRAM_DATA_W{1'b0}};
+ else if (rd_q[SDRAM_READ_LATENCY+1])
+-    data_buffer_q <= sample_data_q;
++    read_data_q <= sample_data_q;
+ 
+ // Read data output
+-assign ram_read_data_w = {sample_data_q, data_buffer_q};
++assign ram_read_data_w = read_data_q;
+ 
+ //-----------------------------------------------------------------
+ // ACK
+@@ -684,7 +642,7 @@ if (rst_i)
+     ack_q   <= 1'b0;
+ else
+ begin
+-    if (state_q == STATE_WRITE1)
++    if (state_q == STATE_WRITE0)
+         ack_q <= 1'b1;
+     else if (rd_q[SDRAM_READ_LATENCY+1])
+         ack_q <= 1'b1;
+@@ -706,7 +664,7 @@ assign sdram_data_output_o   =  data_q;
+ assign sdram_data_in_w       = sdram_data_input_i;
+ 
+ assign sdram_cke_o  = cke_q;
+-assign sdram_cs_o   = command_q[3];
++assign sdram_cs_o   = cs_q;
+ assign sdram_ras_o  = command_q[2];
+ assign sdram_cas_o  = command_q[1];
+ assign sdram_we_o   = command_q[0];
+@@ -718,6 +676,7 @@ assign sdram_addr_o = addr_q;
+ // Simulation only
+ //-----------------------------------------------------------------
+ `ifdef verilator
++/* verilator lint_off UNUSEDSIGNAL */
+ reg [79:0] dbg_state;
+ 
+ always @ *
+@@ -730,12 +689,12 @@ begin
+     STATE_READ        : dbg_state = "READ";
+     STATE_READ_WAIT   : dbg_state = "READ_WAIT";
+     STATE_WRITE0      : dbg_state = "WRITE0";
+-    STATE_WRITE1      : dbg_state = "WRITE1";
+     STATE_PRECHARGE   : dbg_state = "PRECHARGE";
+     STATE_REFRESH     : dbg_state = "REFRESH";
+     default           : dbg_state = "UNKNOWN";
+     endcase
+ end
++/* verilator lint_on UNUSEDSIGNAL */
+ `endif
+ 
+ 
+diff --git a/perip/sdram/sdram.v b/perip/sdram/sdram.v
+index 7103778bb0b437b9226a38204f11d39d208356c6..1bd5737d1e734b68a555d7da1c6d3c287a0b6263 100644
+--- a/perip/sdram/sdram.v
++++ b/perip/sdram/sdram.v
+@@ -1,3 +1,71 @@
++// Two x16 chips form each x32 rank, with a separate CS# per rank.
++module sdram_array_2x2 (
++    input         clk,
++    input         cke,
++    input  [ 1:0] cs,
++    input         ras,
++    input         cas,
++    input         we,
++    input  [12:0] a,
++    input  [ 1:0] ba,
++    input  [ 3:0] dqm,
++    inout  [31:0] dq
++);
++
++  sdram u_rank0_low (
++      .clk(clk),
++      .cke(cke),
++      .cs(cs[0]),
++      .ras(ras),
++      .cas(cas),
++      .we(we),
++      .a(a),
++      .ba(ba),
++      .dqm(dqm[1:0]),
++      .dq(dq[15:0])
++  );
++
++  sdram u_rank0_high (
++      .clk(clk),
++      .cke(cke),
++      .cs(cs[0]),
++      .ras(ras),
++      .cas(cas),
++      .we(we),
++      .a(a),
++      .ba(ba),
++      .dqm(dqm[3:2]),
++      .dq(dq[31:16])
++  );
++
++  sdram u_rank1_low (
++      .clk(clk),
++      .cke(cke),
++      .cs(cs[1]),
++      .ras(ras),
++      .cas(cas),
++      .we(we),
++      .a(a),
++      .ba(ba),
++      .dqm(dqm[1:0]),
++      .dq(dq[15:0])
++  );
++
++  sdram u_rank1_high (
++      .clk(clk),
++      .cke(cke),
++      .cs(cs[1]),
++      .ras(ras),
++      .cas(cas),
++      .we(we),
++      .a(a),
++      .ba(ba),
++      .dqm(dqm[3:2]),
++      .dq(dq[31:16])
++  );
++
++endmodule
++
+ // x16 SDRAM 仿真模型，CKE 拉低时同步复位控制状态。
+ module sdram (
+     input        clk,
+diff --git a/perip/sdram/sdram_top_apb.v b/perip/sdram/sdram_top_apb.v
+index 3bc5b93b7f138d964b06bf72a60f1ff75a9fafd1..f2e6cf82704af2c25a9fb71db56a54467843745e 100644
+--- a/perip/sdram/sdram_top_apb.v
++++ b/perip/sdram/sdram_top_apb.v
+@@ -14,21 +14,23 @@ module sdram_top_apb (
+ 
+   output        sdram_clk,
+   output        sdram_cke,
+-  output        sdram_cs,
++  output [ 1:0] sdram_cs,
+   output        sdram_ras,
+   output        sdram_cas,
+   output        sdram_we,
+   output [12:0] sdram_a,
+   output [ 1:0] sdram_ba,
+-  output [ 1:0] sdram_dqm,
+-  inout  [15:0] sdram_dq
++  output [ 3:0] sdram_dqm,
++  inout  [31:0] sdram_dq
+ );
+ 
+   wire sdram_dout_en;
+-  wire [15:0] sdram_dout;
+-  assign sdram_dq = sdram_dout_en ? sdram_dout : 16'bz;
++  wire [31:0] sdram_dout;
++  assign sdram_dq = sdram_dout_en ? sdram_dout : 32'bz;
+ 
+-  typedef enum [1:0] { ST_IDLE, ST_WAIT_ACCEPT, ST_WAIT_ACK } state_t;
++  localparam [1:0] ST_IDLE        = 2'd0,
++                   ST_WAIT_ACCEPT = 2'd1,
++                   ST_WAIT_ACK    = 2'd2;
+   reg [1:0] state;
+   wire req_accept;
+ 
+@@ -55,7 +57,7 @@ module sdram_top_apb (
+     .rst_i(reset),
+     .inport_wr_i(is_write ? in_pstrb : 4'b0),
+     .inport_rd_i(is_read),
+-    .inport_len_i(0),
++    .inport_len_i(8'd0),
+     .inport_addr_i(in_paddr),
+     .inport_write_data_i(in_pwdata),
+     .inport_accept_o(req_accept),
+diff --git a/perip/sdram/sdram_top_axi.v b/perip/sdram/sdram_top_axi.v
+index f0fd6fdbf94c0443d6f3643e1f87509bf330cdde..90659420e9e2c9d61507fdb495d176d4037e9225 100644
+--- a/perip/sdram/sdram_top_axi.v
++++ b/perip/sdram/sdram_top_axi.v
+@@ -33,19 +33,19 @@ module sdram_top_axi(
+ 
+   output        sdram_clk,
+   output        sdram_cke,
+-  output        sdram_cs,
++  output [ 1:0] sdram_cs,
+   output        sdram_ras,
+   output        sdram_cas,
+   output        sdram_we,
+   output [12:0] sdram_a,
+   output [ 1:0] sdram_ba,
+-  output [ 1:0] sdram_dqm,
+-  inout  [15:0] sdram_dq
++  output [ 3:0] sdram_dqm,
++  inout  [31:0] sdram_dq
+ );
+ 
+   wire sdram_dout_en;
+-  wire [15:0] sdram_dout;
+-  assign sdram_dq = sdram_dout_en ? sdram_dout : 16'bz;
++  wire [31:0] sdram_dout;
++  assign sdram_dq = sdram_dout_en ? sdram_dout : 32'bz;
+   sdram_axi #(
+     .SDRAM_MHZ(100),
+     .SDRAM_ADDR_W(24),
+diff --git a/src/SoC.scala b/src/SoC.scala
+index 1edb1674f3fdb4e166a6b881970aa58ddbeeed7e..b092f57f87ea97652da6f8b66449d350b38d4fc4 100644
+--- a/src/SoC.scala
++++ b/src/SoC.scala
+@@ -43,7 +43,7 @@ class ysyxSoCASIC(implicit p: Parameters) extends LazyModule {
+   val lmrom = LazyModule(new AXI4MROM(AddressSet.misaligned(0x20000000, 0x1000)))
+   val sramNode = AXI4RAM(AddressSet.misaligned(0x0f000000, 0x2000).head, false, true, 4, None, Nil, false)
+ 
+-  val sdramAddressSet = AddressSet.misaligned(0xa0000000L, 0x2000000)
++  val sdramAddressSet = AddressSet.misaligned(0xa0000000L, 0x8000000)
+   val lsdram_apb = if (!Config.sdramUseAXI) Some(LazyModule(new APBSDRAM (sdramAddressSet))) else None
+   val lsdram_axi = if ( Config.sdramUseAXI) Some(LazyModule(new AXI4SDRAM(sdramAddressSet))) else None
+ 
+@@ -141,7 +141,7 @@ class ysyxSoCFull(implicit p: Parameters) extends LazyModule {
+ 
+     val psram = Module(new psram)
+     psram.io <> masic.psram
+-    val sdram = Module(new sdram)
++    val sdram = Module(new sdram_array_2x2)
+     sdram.io <> masic.sdram
+ 
+     val externalPins = IO(new Bundle{
+diff --git a/src/device/SDRAM.scala b/src/device/SDRAM.scala
+index a823c718a106afa2bbc95e96562b546d44664dd9..8cd47dd0a1f330cfc57afcbd3b19c87f045f7042 100644
+--- a/src/device/SDRAM.scala
++++ b/src/device/SDRAM.scala
+@@ -13,14 +13,14 @@ import freechips.rocketchip.util._
+ class SDRAMIO extends Bundle {
+   val clk = Output(Bool())
+   val cke = Output(Bool())
+-  val cs  = Output(Bool())
++  val cs  = Output(UInt(2.W))
+   val ras = Output(Bool())
+   val cas = Output(Bool())
+   val we  = Output(Bool())
+   val a   = Output(UInt(13.W))
+   val ba  = Output(UInt(2.W))
+-  val dqm = Output(UInt(2.W))
+-  val dq  = Analog(16.W)
++  val dqm = Output(UInt(4.W))
++  val dq  = Analog(32.W)
+ }
+ 
+ class sdram_top_axi extends BlackBox {
+@@ -41,11 +41,7 @@ class sdram_top_apb extends BlackBox {
+   })
+ }
+ 
+-class sdram extends BlackBox {
+-  val io = IO(Flipped(new SDRAMIO))
+-}
+-
+-class sdramChisel extends RawModule {
++class sdram_array_2x2 extends BlackBox {
+   val io = IO(Flipped(new SDRAMIO))
+ }
+ 
+-- 
+2.43.0
+

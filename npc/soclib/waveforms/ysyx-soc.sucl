@@ -1,0 +1,217 @@
+# Surfer 命令脚本，按 CPU 流水线、缓存和 AXI 总线组织 SoC 波形。
+variable_add TOP.clock
+variable_add TOP.reset
+
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_payload.error
+item_focus c_TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_payload.error
+group_marked Core
+item_focus d_TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_payload.error
+group_marked CoreBus
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_payload.error
+group_marked Data_CoreBus
+item_focus f_TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_payload.error
+group_marked rsp_payload
+group_fold_recursive
+
+item_focus e_Data_CoreBus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.rsp_ready
+item_focus e_Data_CoreBus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.req_payload.size
+item_focus f_TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.req_payload.size
+group_marked req_payload
+group_fold_recursive
+item_focus e_Data_CoreBus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.req_valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.dmem_bus.req_ready
+item_focus e_Data_CoreBus
+group_fold_recursive
+
+item_focus d_CoreBus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.rsp_payload.error
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.rsp_payload.error
+group_marked Instruction_CoreBus
+item_focus f_TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.rsp_payload.error
+group_marked rsp_payload
+group_fold_recursive
+item_focus e_Instruction_CoreBus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.req_valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.req_ready
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.rsp_valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.imem_bus.rsp_ready
+item_focus e_Instruction_CoreBus
+group_fold_recursive
+item_focus d_CoreBus
+group_fold_recursive
+
+item_focus c_Core
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.serialize_ready
+item_focus d_TOP.ysyxSoCFull.asic.cpu.cpu.u_core.serialize_ready
+group_marked Pipeline
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.u_core.serialize_ready
+group_marked Pipeline_Control
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.backend_flush
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.resolved_redirect.valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.resolved_redirect.target_pc
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.serialize_block
+item_focus e_Pipeline_Control
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.completed.executed.instruction.meta.instid
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.completed.executed.instruction.meta.instid
+group_marked MEM_WB
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.mem_wb.valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.mem_wb.ready
+item_focus e_MEM_WB
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.executed.instruction.meta.instid
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.executed.instruction.meta.instid
+group_marked EX_MEM
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.ex_mem.valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.ex_mem.ready
+item_focus e_EX_MEM
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.executing.meta.instid
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.executing.meta.instid
+group_marked ID_EX
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.id_ex.valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.id_ex.ready
+item_focus e_ID_EX
+group_fold_recursive
+
+item_focus d_Pipeline
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.decoded.meta.instid
+item_focus e_TOP.ysyxSoCFull.asic.cpu.cpu.u_core.gen_debug.u_retire_debug.decoded.meta.instid
+group_marked IF_ID
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.if_id.valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.u_core.if_id.ready
+item_focus e_IF_ID
+group_fold_recursive
+item_focus d_Pipeline
+group_fold_recursive
+
+item_focus c_Core
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.debug_retire_instr
+item_focus d_TOP.ysyxSoCFull.asic.cpu.cpu.debug_retire_instr
+group_marked Retirement
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_retire_valid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.debug_retire_instid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.debug_retire_pc
+
+item_unfocus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.r_payload.last
+item_focus k_TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.r_payload.last
+group_marked Cache
+item_focus l_TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.r_payload.last
+group_marked ICache
+item_focus m_TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.r_payload.last
+group_marked r_payload
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.r_payload.id
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.r_payload.resp
+item_focus m_r_payload
+group_fold_recursive
+
+item_focus l_ICache
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.rvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.rready
+item_focus l_ICache
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.ar_payload.burst
+item_focus m_TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.ar_payload.burst
+group_marked ar_payload
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.ar_payload.id
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.ar_payload.len
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.ar_payload.size
+item_focus m_ar_payload
+group_fold_recursive
+item_focus l_ICache
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.arvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.if_axi.arready
+item_focus l_ICache
+group_fold_recursive
+item_focus k_Cache
+group_fold_recursive
+
+item_unfocus
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.r_payload.last
+item_focus l_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.r_payload.last
+group_marked SoC
+item_focus m_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.r_payload.last
+group_marked Core_AXI
+item_focus n_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.r_payload.last
+group_marked r_payload
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.r_payload.id
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.r_payload.resp
+item_focus n_r_payload
+group_fold_recursive
+
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.rvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.rready
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.ar_payload.burst
+item_focus n_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.ar_payload.burst
+group_marked ar_payload
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.ar_payload.id
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.ar_payload.len
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.ar_payload.size
+item_focus n_ar_payload
+group_fold_recursive
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.arvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.arready
+
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.b_payload.resp
+item_focus n_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.b_payload.resp
+group_marked b_payload
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.b_payload.id
+item_focus n_b_payload
+group_fold_recursive
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.bvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.bready
+
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.w_payload.last
+item_focus n_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.w_payload.last
+group_marked w_payload
+group_fold_recursive
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.wvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.wready
+
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.aw_payload.burst
+item_focus n_TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.aw_payload.burst
+group_marked aw_payload
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.aw_payload.id
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.aw_payload.len
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.aw_payload.size
+item_focus n_aw_payload
+group_fold_recursive
+item_focus m_Core_AXI
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.awvalid
+variable_add TOP.ysyxSoCFull.asic.cpu.cpu.core_axi.awready
+item_focus m_Core_AXI
+group_fold_recursive
+item_focus l_SoC
+group_fold_recursive
+
+# 初始收起总线等细节，只展开 CPU 的主分组。
+group_fold_all
+item_focus c_Core
+group_unfold_recursive
+item_focus i_Pipeline
+group_fold_recursive
+item_focus j_CoreBus
+group_fold_recursive
+item_unfocus
+
+variable_force_name_type Local
+preference_set_clock_highlight Cycle
+zoom_to 0 20000

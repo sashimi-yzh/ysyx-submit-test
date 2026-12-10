@@ -1,0 +1,14 @@
+{
+  "parameters": {
+    "bht": "bimodal",
+    "bht_entries": 24,
+    "btb": "table",
+    "jal_btb": false,
+    "jal_btb_entries": 4,
+    "sets": 2,
+    "ways": 4,
+    "policy": "rr",
+    "pc_bits": 8,
+    "target_bits": 16
+  }
+}

@@ -1,0 +1,101 @@
+From e9d28f965c5ae93f1f1862a67e0823dc6db21eff Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 2 Oct 2025 14:12:28 +0800
+Subject: [PATCH 1/4] =?UTF-8?q?=E5=AE=9E=E7=8E=B0=20AM=20BSP=20=E4=B8=8A?=
+ =?UTF-8?q?=E4=B8=8B=E6=96=87=E5=88=87=E6=8D=A2?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ bsp/abstract-machine/src/context.c   | 34 ++++++++++++++++++++++++----
+ bsp/abstract-machine/src/interrupt.c | 12 ++++++----
+ 2 files changed, 37 insertions(+), 9 deletions(-)
+
+diff --git a/bsp/abstract-machine/src/context.c b/bsp/abstract-machine/src/context.c
+index ee38829aec2040b04aed8b5b419b44c811be71de..d39a27435c1e430880e6b1b79ef13c196ffd06e2 100644
+--- a/bsp/abstract-machine/src/context.c
++++ b/bsp/abstract-machine/src/context.c
+@@ -2,8 +2,18 @@
+ #include <klib.h>
+ #include <rtthread.h>
+ 
++static Context **switch_from, **switch_to;
++
+ static Context* ev_handler(Event e, Context *c) {
+   switch (e.event) {
++    case EVENT_YIELD:
++      if (switch_to != NULL) {
++        if (switch_from != NULL) *switch_from = c;
++        c = *switch_to;
++        switch_to = NULL;
++      }
++      break;
++    case EVENT_IRQ_TIMER: return c;
+     default: printf("Unhandled event ID = %d\n", e.event); assert(0);
+   }
+   return c;
+@@ -14,18 +24,34 @@ void __am_cte_init() {
+ }
+ 
+ void rt_hw_context_switch_to(rt_ubase_t to) {
+-  assert(0);
++  rt_hw_context_switch(0, to);
+ }
+ 
+ void rt_hw_context_switch(rt_ubase_t from, rt_ubase_t to) {
+-  assert(0);
++  switch_from = (Context **)from;
++  switch_to = (Context **)to;
++  yield();
+ }
+ 
+ void rt_hw_context_switch_interrupt(void *context, rt_ubase_t from, rt_ubase_t to, struct rt_thread *to_thread) {
+   assert(0);
+ }
+ 
++struct thread_entry_args {
++  void (*entry)(void *);
++  void *parameter;
++  void (*exit)(void);
++};
++
++static void thread_entry(void *arg) {
++  struct thread_entry_args *args = arg;
++  args->entry(args->parameter);
++  args->exit();
++}
++
+ rt_uint8_t *rt_hw_stack_init(void *tentry, void *parameter, rt_uint8_t *stack_addr, void *texit) {
+-  assert(0);
+-  return NULL;
++  uintptr_t stack_top = ROUNDDOWN(stack_addr, sizeof(uintptr_t));
++  struct thread_entry_args *args = (void *)(stack_top - sizeof(*args));
++  *args = (struct thread_entry_args){tentry, parameter, texit};
++  return (rt_uint8_t *)kcontext(RANGE(NULL, args), thread_entry, args);
+ }
+diff --git a/bsp/abstract-machine/src/interrupt.c b/bsp/abstract-machine/src/interrupt.c
+index 1652c5d09deffd53801659e83c0683a4bfeee1a0..de04563d61851043a3d60608ab3259691b21d298 100644
+--- a/bsp/abstract-machine/src/interrupt.c
++++ b/bsp/abstract-machine/src/interrupt.c
+@@ -1,10 +1,12 @@
+ #include <am.h>
+-#include <klib.h>
++#include <rtthread.h>
+ 
+-void rt_hw_interrupt_enable() {
+-  iset(1);
++void rt_hw_interrupt_enable(rt_base_t level) {
++  iset(level != 0);
+ }
+ 
+-void rt_hw_interrupt_disable() {
+-  iset(0);
++rt_base_t rt_hw_interrupt_disable(void) {
++  rt_base_t level = ienabled();
++  iset(false);
++  return level;
+ }
+-- 
+2.43.0
+

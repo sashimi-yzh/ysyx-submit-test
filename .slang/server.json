@@ -1,0 +1,7 @@
+{
+  "index": [
+    { "dirs": ["npc/rtl", "npc/iverilog", "ysyxSoC/perip"] }
+  ],
+  "build": ".slang/npc-core.f",
+  "buildPattern": ".slang/*.f"
+}

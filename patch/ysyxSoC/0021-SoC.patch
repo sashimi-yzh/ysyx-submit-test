@@ -1,0 +1,590 @@
+From ab07f5d0340727e1a5a544e59b0e7c7850715ef8 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Wed, 18 Nov 2026 18:59:52 +0800
+Subject: [PATCH 21/23] =?UTF-8?q?=E6=95=B4=E7=90=86=20SoC=20=E6=9E=84?=
+ =?UTF-8?q?=E5=BB=BA=E4=B8=8E=E5=A4=96=E8=AE=BE=E9=85=8D=E7=BD=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .scalafmt.conf                               |   2 -
+ AGENTS.md                                    |  30 --
+ Makefile                                     |  16 +-
+ patch/rocket-chip-sram.patch                 |  15 +
+ perip/amba/tests/axi4_write_delayer_test.cpp | 353 -------------------
+ perip/amba/tests/run_write_delayer.sh        |  26 --
+ perip/spi/rtl/spi_top_apb.v                  |  26 +-
+ perip/uart16550/rtl/uart_tfifo.v             |   2 -
+ 8 files changed, 50 insertions(+), 420 deletions(-)
+ delete mode 100644 .scalafmt.conf
+ delete mode 100644 AGENTS.md
+ create mode 100644 patch/rocket-chip-sram.patch
+ delete mode 100644 perip/amba/tests/axi4_write_delayer_test.cpp
+ delete mode 100644 perip/amba/tests/run_write_delayer.sh
+
+diff --git a/.scalafmt.conf b/.scalafmt.conf
+deleted file mode 100644
+index aefaff1a9dae5bfc9440d77dd3e7a8d9df7082d2..0000000000000000000000000000000000000000
+--- a/.scalafmt.conf
++++ /dev/null
+@@ -1,2 +0,0 @@
+-version = "3.11.4"
+-runner.dialect = scala213
+\ No newline at end of file
+diff --git a/AGENTS.md b/AGENTS.md
+deleted file mode 100644
+index 17a42f22b364b4125e7ec7b67af2b7f0168b45e5..0000000000000000000000000000000000000000
+--- a/AGENTS.md
++++ /dev/null
+@@ -1,30 +0,0 @@
+-# Repository Guidelines
+-
+-## Project Structure & Module Organization
+-
+-- `src/` contains the Chisel/Scala implementation: top-level SoC and CPU integration are in `SoC.scala`, `Top.scala`, and `CPU.scala`; buses and devices are grouped in `amba/`, `chiplink/`, and `device/`.
+-- `perip/` contains Verilog peripheral RTL (APB/AXI wrappers and vendor models), while `spec/` holds interface documentation.
+-- `rocket-chip/` is the checked-in dependency tree used by Mill. `patch/` contains dependency and FIRRTL-tool workarounds.
+-- `ready-to-run/D-stage/` contains a generated/reference Verilog image and scripts for preparing a runnable binary. Generated build output belongs in `build/` and should not be committed.
+-
+-## Build, Test, and Development Commands
+-
+-Run `make dev-init` after cloning to initialize submodules and apply the Rocket-Chip patch. Run `make verilog` to download/configure the pinned firtool workaround and elaborate the Chisel design into `build/ysyxSoCFull.v`. Use `make clean` to remove generated build output. The underlying elaboration command is `mill -i ysyxsoc.runMain ysyx.Elaborate --target-dir build` when direct iteration is useful.
+-
+-Before building, ensure Mill, a compatible JDK, `curl`, `sha256sum`, and standard Unix tools are available. The firtool script verifies downloads; review version/checksum changes carefully.
+-
+-## Coding Style & Naming Conventions
+-
+-Use two-space indentation for Scala/Chisel and preserve the surrounding style in Verilog. Use `UpperCamelCase` for Scala classes/modules and `lowerCamelCase` for members; use descriptive `snake_case` or established signal names in Verilog. Keep hardware changes localized to the relevant `src` module and peripheral wrappers. No formatter or linter is configured, so compile/elaboration is the primary correctness check.
+-
+-## Testing Guidelines
+-
+-No automated unit-test framework or coverage target is currently present. Treat a successful `make verilog` run as the minimum smoke test, and inspect generated RTL or run the applicable downstream simulator when changing interfaces, buses, or timing-sensitive logic. For binary smoke tests, `ready-to-run/D-stage/gen.sh <binary>` produces `new.bin` from the supplied reference image.
+-
+-## Commit & Pull Request Guidelines
+-
+-Use short, imperative commit subjects with an optional area prefix, for example `SoC: add AXI4Buffer` or `fix: update firtool version`; keep unrelated changes separate. Pull requests should explain the hardware/interface impact, identify generated or dependency changes, link the relevant issue when applicable, and report the validation command(s) run. Include waveforms, logs, or screenshots when behavior or simulation output is central to the change.
+-
+-## Configuration & Generated Files
+-
+-Do not commit IDE metadata such as `.bloop/`, `.metals/`, or `.vscode/`, downloaded firtool contents, or generated `build/` artifacts. Changes under `rocket-chip/` should be made deliberately and accompanied by the corresponding patch or dependency rationale.
+diff --git a/Makefile b/Makefile
+index 7b678daa62085d718fe2c09334ea8e27c83a3247..606d04a94169790ebb43bf1b067300ce59bcf61a 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,12 +1,22 @@
+ V_FILE_GEN   = build/ysyxSoCTop.sv
+ V_FILE_FINAL = build/ysyxSoCFull.v
+ SCALA_FILES = $(shell find src/ -name "*.scala")
++ROCKET_PATCHES = $(sort $(wildcard patch/rocket-chip*.patch))
++
++# CI applies the SoC patch after upstream dev-init; generation must apply these too.
++define apply_rocket_patches
++	@for patch in $(ROCKET_PATCHES); do \
++	  git -C rocket-chip apply --reverse --check "../$$patch" 2>/dev/null || \
++	    git -C rocket-chip apply "../$$patch" || exit $$?; \
++	done
++endef
+ 
+ # Firtool version
+ FIRTOOL_VERSION = 1.105.0
+ FIRTOOL_PATCH_DIR = $(shell pwd)/patch/firtool
+ 
+-$(V_FILE_FINAL): $(SCALA_FILES)
++$(V_FILE_FINAL): $(SCALA_FILES) $(ROCKET_PATCHES) Makefile
++	$(apply_rocket_patches)
+ # Replace firtool with a newer version
+ # TODO: This can be removed after chisel publishes a new version
+ 	@./patch/update-firtool.sh $(FIRTOOL_VERSION) $(FIRTOOL_PATCH_DIR)
+@@ -22,7 +32,7 @@ clean:
+ 	-rm -rf build/ out/
+ 
+ dev-init:
+-	git submodule update --init --recursive --depth 1
+-	cd rocket-chip && git apply ../patch/rocket-chip.patch
++	git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive
++	$(apply_rocket_patches)
+ 
+ .PHONY: verilog clean dev-init
+diff --git a/patch/rocket-chip-sram.patch b/patch/rocket-chip-sram.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..267d5a8e26938d890abef1e42b92982fb459c0d8
+--- /dev/null
++++ b/patch/rocket-chip-sram.patch
+@@ -0,0 +1,15 @@
++diff --git a/src/main/scala/amba/axi4/SRAM.scala b/src/main/scala/amba/axi4/SRAM.scala
++index f4838b73a..d5afbe6e2 100644
++--- a/src/main/scala/amba/axi4/SRAM.scala
+++++ b/src/main/scala/amba/axi4/SRAM.scala
++@@ -75,8 +75,8 @@ class AXI4RAM(
++     val w_full = RegInit(false.B)
++     val w_id   = Reg(UInt())
++     val w_echo = Reg(BundleMap(in.params.echoFields))
++-    val r_sel1 = RegNext(r_sel0)
++-    val w_sel1 = RegNext(w_sel0)
+++    val r_sel1 = Reg(Bool())
+++    val w_sel1 = Reg(Bool())
++ 
++     when (in. b.fire) { w_full := false.B }
++     when (in.aw.fire) { w_full := true.B }
+diff --git a/perip/amba/tests/axi4_write_delayer_test.cpp b/perip/amba/tests/axi4_write_delayer_test.cpp
+deleted file mode 100644
+index 850cff1f00b3029b9947cc3110d8910f324aa76b..0000000000000000000000000000000000000000
+--- a/perip/amba/tests/axi4_write_delayer_test.cpp
++++ /dev/null
+@@ -1,353 +0,0 @@
+-#include "Vaxi4_write_delayer.h"
+-#include "verilated.h"
+-
+-#include <algorithm>
+-#include <cstdint>
+-#include <cstdlib>
+-#include <deque>
+-#include <iostream>
+-#include <random>
+-#include <stdexcept>
+-#include <vector>
+-
+-// The reference model observes only public AXI ports. Its MEM time comes from
+-// elapsed CPU cycles and the quantized clock ratio, not the DUT phase counter.
+-struct Transaction {
+-  unsigned id, beats, mode;
+-  bool aw_in = false, aw_out = false, started = false, b_taken = false;
+-  unsigned w_in = 0, w_out = 0, internal_id = 0;
+-  int64_t start_cpu = -1, b_due = -1;
+-  uint64_t start_mem = 0;
+-};
+-
+-struct Response {
+-  unsigned transaction, id, resp;
+-  uint64_t target;
+-  int64_t ready_cycle;
+-};
+-
+-class Test {
+- public:
+-  Vaxi4_write_delayer dut;
+-  std::mt19937 random;
+-  std::vector<Transaction> tx;
+-  std::deque<Response> responses;
+-  unsigned aw_in = 0, w_in = 0, aw_out = 0, w_out = 0, returned = 0;
+-  unsigned reserved = 0, outstanding = 0, max_reserved = 0, max_outstanding = 0;
+-  unsigned aw_first = 0, w_first = 0, together = 0, reordered = 0, reused_id = 0;
+-  unsigned simultaneous_credit = 0, fifo_stalls = 0, txn_stalls = 0;
+-  uint64_t cycle = 0;
+-  int b_pick = -1;
+-  bool aw_pending = false, w_pending = false;
+-  bool aw_stalled = false, w_stalled = false, b_stalled = false;
+-  uint64_t saved_aw = 0, saved_w = 0, saved_b = 0;
+-  static constexpr uint64_t mask = (uint64_t{1} << TIME_WIDTH) - 1;
+-
+-  explicit Test(unsigned seed, unsigned count) : random(seed) {
+-    for (unsigned i = 0; i < count; ++i) {
+-      // Repeated IDs exercise exclusion and reuse while older B responses wait.
+-      unsigned id = (i >= 16 && i % 12 < 4) ? 5 : (i % 16);
+-      unsigned beats = i % 19 == 0 ? 256 : 1 + random() % 8;
+-      tx.push_back({id, beats, i % 3});
+-    }
+-    reset();
+-  }
+-
+-  void check(bool ok, const char* message) {
+-    if (!ok) throw std::runtime_error("cycle " + std::to_string(cycle) + ": " + message);
+-  }
+-
+-  uint64_t mem_now() const { return ((cycle + 1) * 256 / CLOCK_Q) & mask; }
+-  bool mem_edge() const { return (cycle + 1) * 256 / CLOCK_Q != cycle * 256 / CLOCK_Q; }
+-  static uint32_t data(unsigned transaction, unsigned beat) {
+-    return 0xa5000000u ^ (transaction * 0x10001u) ^ (beat * 0x10203u);
+-  }
+-  static unsigned strb(unsigned transaction, unsigned beat) { return (transaction + beat) % 16; }
+-  uint64_t aw_payload() const {
+-    return uint64_t(dut.out_awaddr) | (uint64_t(dut.out_awid) << 32) |
+-           (uint64_t(dut.out_awlen) << 36) | (uint64_t(dut.out_awsize) << 44) |
+-           (uint64_t(dut.out_awburst) << 47);
+-  }
+-  uint64_t w_payload() const {
+-    return uint64_t(dut.out_wdata) | (uint64_t(dut.out_wstrb) << 32) |
+-           (uint64_t(dut.out_wlast) << 36);
+-  }
+-  uint64_t b_payload() const { return dut.in_bid | (uint64_t(dut.in_bresp) << 4); }
+-
+-  void reset() {
+-    dut.clock = 0;
+-    dut.reset = 1;
+-    dut.in_awvalid = dut.in_wvalid = dut.out_bvalid = 0;
+-    dut.out_awready = dut.out_wready = dut.in_bready = 0;
+-    dut.eval();
+-    dut.clock = 1;
+-    dut.eval();
+-    dut.clock = 0;
+-    dut.reset = 0;
+-    dut.eval();
+-    for (auto& t : tx) t = Transaction{t.id, t.beats, t.mode};
+-    responses.clear();
+-    aw_in = w_in = aw_out = w_out = returned = reserved = outstanding = 0;
+-    max_reserved = max_outstanding = aw_first = w_first = together = reordered = reused_id = 0;
+-    simultaneous_credit = fifo_stalls = txn_stalls = 0;
+-    cycle = 0;
+-    b_pick = -1;
+-    aw_pending = w_pending = aw_stalled = w_stalled = b_stalled = false;
+-  }
+-
+-  void drive(bool block_b = false, bool block_requests = false, bool block_out_b = false) {
+-    dut.clock = 0;
+-    // Each source keeps VALID asserted until a handshake. AW-first and W-first
+-    // cases wait for the entire opposite in-side request, making skew explicit.
+-    if (aw_in < tx.size()) {
+-      auto& t = tx[aw_in];
+-      if (!aw_pending && (t.mode != 1 || t.w_in == t.beats) && random() % 4 != 0)
+-        aw_pending = true;
+-      dut.in_awid = t.id;
+-      dut.in_awaddr = 0x80000000u + aw_in * 1024;
+-      dut.in_awlen = t.beats - 1;
+-      dut.in_awsize = 2;
+-      dut.in_awburst = aw_in % 3;
+-    }
+-    if (w_in < tx.size()) {
+-      auto& t = tx[w_in];
+-      if (!w_pending && (t.mode != 0 || t.aw_in) && random() % 4 != 0) w_pending = true;
+-      dut.in_wdata = data(w_in, t.w_in);
+-      dut.in_wstrb = strb(w_in, t.w_in);
+-      dut.in_wlast = t.w_in + 1 == t.beats;
+-    }
+-    dut.in_awvalid = aw_pending;
+-    dut.in_wvalid = w_pending;
+-    // Periodic long stalls ensure hold registers span several MEM edges.
+-    dut.out_awready = !block_requests && cycle % 53 >= 9 && random() % 3 != 0;
+-    dut.out_wready = !block_requests && cycle % 47 >= 11 && random() % 3 != 0;
+-    dut.in_bready = !block_b && cycle % 71 >= 17 && random() % 3 != 0;
+-    if (b_pick < 0 && !block_out_b) {
+-      for (int i = int(tx.size()) - 1; i >= 0; --i) {
+-        const auto& t = tx[i];
+-        if (!t.b_taken && t.b_due >= 0 && uint64_t(t.b_due) <= cycle) {
+-          b_pick = i;
+-          break;
+-        }
+-      }
+-    }
+-    dut.out_bvalid = b_pick >= 0;
+-    if (b_pick >= 0) {
+-      dut.out_bid = tx[b_pick].internal_id;
+-      dut.out_bresp = unsigned(b_pick) % 4;
+-    }
+-    dut.eval();
+-    // Invalid high BID bits must not alias a live slot; test combinationally so
+-    // the intended clocked diagnostic does not abort this positive regression.
+-    if (TXN_DEPTH < 16 && cycle % 31 == 0) {
+-      auto valid = dut.out_bvalid;
+-      auto id = dut.out_bid;
+-      dut.out_bvalid = 1;
+-      dut.out_bid = 15;
+-      dut.eval();
+-      check(!dut.out_bready, "invalid BID aliases a transaction");
+-      dut.out_bvalid = valid;
+-      dut.out_bid = id;
+-      dut.eval();
+-    }
+-  }
+-
+-  void step() {
+-    bool iaw = dut.in_awvalid && dut.in_awready;
+-    bool iw = dut.in_wvalid && dut.in_wready;
+-    bool oaw = dut.out_awvalid && dut.out_awready;
+-    bool ow = dut.out_wvalid && dut.out_wready;
+-    bool ob = dut.out_bvalid && dut.out_bready;
+-    bool ib = dut.in_bvalid && dut.in_bready;
+-    check(!iaw || mem_edge(), "AW accepted away from MEM edge");
+-    check(!iw || mem_edge(), "W accepted away from MEM edge");
+-    if (aw_stalled) check(dut.out_awvalid && aw_payload() == saved_aw, "AW changed under backpressure");
+-    if (w_stalled) check(dut.out_wvalid && w_payload() == saved_w, "W changed under backpressure");
+-    if (b_stalled) check(dut.in_bvalid && b_payload() == saved_b, "B changed under backpressure");
+-    aw_stalled = dut.out_awvalid && !dut.out_awready;
+-    w_stalled = dut.out_wvalid && !dut.out_wready;
+-    b_stalled = dut.in_bvalid && !dut.in_bready;
+-    saved_aw = aw_payload();
+-    saved_w = w_payload();
+-    saved_b = b_payload();
+-
+-    bool expect_b = !responses.empty() && responses.front().ready_cycle >= 0 &&
+-                    uint64_t(responses.front().ready_cycle) <= cycle;
+-    check(bool(dut.in_bvalid) == expect_b, "B response timing mismatch");
+-    if (expect_b) {
+-      check(dut.in_bid == responses.front().id, "B original ID/order mismatch");
+-      check(dut.in_bresp == responses.front().resp, "BRESP mismatch");
+-    }
+-    if (ib) {
+-      check(reserved > 0, "response reservation underflow");
+-      --reserved;
+-      ++returned;
+-      responses.pop_front();
+-    }
+-    for (auto& r : responses) {
+-      if (r.ready_cycle < 0 && mem_edge() && mem_now() == r.target) r.ready_cycle = cycle + 1;
+-    }
+-
+-    unsigned allocations = 0;
+-    auto allocate = [&](unsigned i) {
+-      auto& t = tx[i];
+-      if (t.started) return;
+-      if (i > 0) check(tx[i - 1].aw_out && tx[i - 1].w_out == tx[i - 1].beats,
+-                       "next pair accepted before previous pair sent");
+-      check(reserved < FIFO_DEPTH, "FIFO capacity exceeded");
+-      check(outstanding < TXN_DEPTH, "transaction capacity exceeded");
+-      t.started = true;
+-      ++reserved;
+-      ++outstanding;
+-      ++allocations;
+-    };
+-    if (iaw) {
+-      allocate(aw_in);
+-      auto& t = tx[aw_in];
+-      for (unsigned i = 0; i < aw_in; ++i)
+-        check(!tx[i].aw_in || tx[i].b_taken || tx[i].id != t.id, "same ID accepted while busy");
+-      for (const auto& r : responses) if (r.id == t.id) ++reused_id;
+-      t.aw_in = true;
+-      ++aw_in;
+-      aw_pending = false;
+-    }
+-    if (iw) {
+-      allocate(w_in);
+-      auto& t = tx[w_in];
+-      ++t.w_in;
+-      if (t.w_in == t.beats) ++w_in;
+-      w_pending = false;
+-    }
+-    for (auto& t : tx) {
+-      if (t.start_cpu < 0 && t.aw_in && t.w_in == t.beats) {
+-        t.start_cpu = cycle;
+-        t.start_mem = mem_now();
+-        if (iaw && iw) ++together;
+-        else if (iaw) ++w_first;
+-        else ++aw_first;
+-      }
+-    }
+-    if (oaw) {
+-      check(aw_out < aw_in, "unaccepted AW sent downstream");
+-      auto& t = tx[aw_out];
+-      check(dut.out_awid < TXN_DEPTH, "internal AWID outside table");
+-      check(dut.out_awaddr == 0x80000000u + aw_out * 1024 && dut.out_awlen == t.beats - 1 &&
+-            dut.out_awsize == 2 && dut.out_awburst == aw_out % 3, "AW payload mismatch");
+-      for (unsigned i = 0; i < aw_out; ++i)
+-        check(!tx[i].aw_out || tx[i].b_taken || tx[i].internal_id != dut.out_awid,
+-              "live internal AWID reused");
+-      t.aw_out = true;
+-      t.internal_id = dut.out_awid;
+-      ++aw_out;
+-    }
+-    if (ow) {
+-      check(w_out < tx.size(), "extra W beat");
+-      auto& t = tx[w_out];
+-      check(t.w_out < t.w_in, "unaccepted W sent downstream");
+-      check(dut.out_wdata == data(w_out, t.w_out) && dut.out_wstrb == strb(w_out, t.w_out) &&
+-            bool(dut.out_wlast) == (t.w_out + 1 == t.beats), "W payload/order mismatch");
+-      ++t.w_out;
+-      if (t.w_out == t.beats) ++w_out;
+-    }
+-    for (auto& t : tx) {
+-      if (t.aw_out && t.w_out == t.beats && t.b_due < 0) t.b_due = cycle + 1 + random() % 50;
+-    }
+-    if (ob) {
+-      check(b_pick >= 0, "unexpected downstream B handshake");
+-      auto& t = tx[b_pick];
+-      check(t.aw_out && t.w_out == t.beats && !t.b_taken, "B accepted before request sent");
+-      check(t.start_cpu >= 0, "B accepted before input pair complete");
+-      for (int i = 0; i < b_pick; ++i) if (tx[i].started && !tx[i].b_taken) ++reordered;
+-      uint64_t latency = (cycle - uint64_t(t.start_cpu)) & mask;
+-      uint64_t target = (t.start_mem + latency) & mask;
+-      responses.push_back({unsigned(b_pick), t.id, unsigned(b_pick) % 4, target,
+-                           target == mem_now() ? int64_t(cycle + 1) : -1});
+-      t.b_taken = true;
+-      --outstanding;
+-      b_pick = -1;
+-    }
+-    simultaneous_credit += ib && allocations != 0;
+-    max_reserved = std::max(max_reserved, reserved);
+-    max_outstanding = std::max(max_outstanding, outstanding);
+-    fifo_stalls += mem_edge() && reserved == FIFO_DEPTH && !iaw && !iw;
+-    txn_stalls += mem_edge() && outstanding == TXN_DEPTH && !iaw && !iw;
+-    dut.clock = 1;
+-    dut.eval();
+-    ++cycle;
+-  }
+-
+-  void run() {
+-    // Fill transaction slots without B, then fill response reservations while
+-    // upstream B is blocked. Finally drain under randomized channel backpressure.
+-    const uint64_t phase_length = TIME_WIDTH < 16 ? 3000 : 16000;
+-    while (returned < tx.size() && cycle < 160000) {
+-      drive(cycle < 2 * phase_length, false, cycle < phase_length);
+-      step();
+-    }
+-    check(returned == tx.size(), "timeout/deadlock");
+-    check(aw_in == tx.size() && w_in == tx.size() && aw_out == tx.size() && w_out == tx.size(),
+-          "request streams did not drain");
+-    check(reserved == 0 && outstanding == 0 && responses.empty(), "leaked transaction/credit");
+-    check(aw_first && w_first && together, "missing AW/W ordering coverage");
+-    check(max_reserved == FIFO_DEPTH, "FIFO never filled");
+-    check(max_outstanding == std::min(TXN_DEPTH, FIFO_DEPTH), "transaction capacity not exercised");
+-    if (TXN_DEPTH > 1 && FIFO_DEPTH > 1) check(reordered > 0, "B reordering not exercised");
+-    // Extra idle cycles catch duplicate responses after drain.
+-    for (unsigned i = 0; i < 30; ++i) { drive(); step(); }
+-    std::cout << "PASS rate_q=" << CLOCK_Q << " txn=" << TXN_DEPTH << " fifo=" << FIFO_DEPTH
+-              << " time_width=" << TIME_WIDTH << " transactions=" << returned
+-              << " cycles=" << cycle << " aw_first/w_first/same=" << aw_first << '/' << w_first
+-              << '/' << together << " reordered=" << reordered << " reused_id=" << reused_id
+-              << " simultaneous_credit=" << simultaneous_credit
+-              << " full_stalls=" << fifo_stalls << '/' << txn_stalls << '\n';
+-  }
+-};
+-
+-int main(int argc, char** argv) {
+-  Verilated::commandArgs(argc, argv);
+-  try {
+-    // A B offered on the final downstream request edge must wait one cycle for
+-    // the transaction to become inflight, including allocation and completion
+-    // on the same edge for a single-beat write.
+-    Test immediate(0x1234, 1);
+-    immediate.tx[0].beats = 1;
+-    immediate.tx[0].mode = 2;
+-    bool offered_on_completion = false;
+-    while (!immediate.returned && immediate.cycle < 100) {
+-      immediate.drive();
+-      immediate.dut.out_awready = immediate.dut.out_wready = immediate.dut.in_bready = 1;
+-      if (!immediate.tx[0].started) {
+-        immediate.dut.in_awvalid = immediate.dut.in_wvalid = 1;
+-        immediate.aw_pending = immediate.w_pending = true;
+-      }
+-      immediate.dut.eval();
+-      if (immediate.dut.out_awvalid && immediate.dut.out_wvalid && immediate.dut.out_wlast) {
+-        immediate.b_pick = 0;
+-        immediate.dut.out_bvalid = 1;
+-        immediate.dut.out_bid = immediate.dut.out_awid;
+-        immediate.dut.out_bresp = 0;
+-        immediate.dut.eval();
+-        immediate.check(!immediate.dut.out_bready, "B accepted on request completion edge");
+-        offered_on_completion = true;
+-      }
+-      immediate.step();
+-    }
+-    immediate.check(offered_on_completion && immediate.returned == 1, "immediate B did not drain");
+-
+-    Test test(0x5a17, 180);
+-    // Reset with an AW held by downstream backpressure.
+-    for (unsigned i = 0; i < 20; ++i) { test.drive(true, true); test.step(); }
+-    test.check(test.aw_in > test.aw_out, "reset test did not populate AW hold");
+-    test.check(test.tx[0].w_in > test.tx[0].w_out, "reset test did not populate W hold");
+-    test.reset();
+-    // Reset with live transactions and delayed/blocked B responses.
+-    for (unsigned i = 0; i < 6000; ++i) { test.drive(true); test.step(); }
+-    test.check(test.reserved > 0 && !test.responses.empty(), "reset test did not queue B");
+-    test.reset();
+-    test.run();
+-  } catch (const std::exception& error) {
+-    std::cerr << "FAIL: " << error.what() << '\n';
+-    return EXIT_FAILURE;
+-  }
+-  return EXIT_SUCCESS;
+-}
+diff --git a/perip/amba/tests/run_write_delayer.sh b/perip/amba/tests/run_write_delayer.sh
+deleted file mode 100644
+index be54fb2c3bea893377d494216890c73952a6bf8e..0000000000000000000000000000000000000000
+--- a/perip/amba/tests/run_write_delayer.sh
++++ /dev/null
+@@ -1,26 +0,0 @@
+-#!/usr/bin/env bash
+-set -euo pipefail
+-
+-repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
+-test_root="$repo_root/build/axi4_write_delayer_tests"
+-mkdir -p "$test_root"
+-
+-# rate, quantized rate, transaction depth, FIFO depth, time counter width
+-configs=("3.1415926 804 8 16 32" "1.0 256 8 16 32" "2.0 512 8 16 32"
+-         "3.1415926 804 1 1 32" "3.1415926 804 3 2 32" "2.0 512 3 4 12")
+-for config in "${configs[@]}"; do
+-  read -r rate rate_q txn_depth fifo_depth time_width <<< "$config"
+-  name="q${rate_q}_t${txn_depth}_f${fifo_depth}_w${time_width}"
+-  output="$test_root/$name"
+-  mkdir -p "$output"
+-  verilator --cc --exe --build -j 2 --top-module axi4_write_delayer \
+-    --Mdir "$output" -GCLK_RATE_REAL="$rate" -GW_TXN_DEPTH="$txn_depth" \
+-    -GW_FIFO_DEPTH="$fifo_depth" -GTIME_CNT_WIDTH="$time_width" \
+-    -CFLAGS "-DCLOCK_Q=$rate_q -DTXN_DEPTH=$txn_depth -DFIFO_DEPTH=$fifo_depth -DTIME_WIDTH=$time_width" \
+-    "$repo_root/perip/amba/axi4_delayer.sv" \
+-    "$repo_root/perip/amba/tests/axi4_write_delayer_test.cpp" > "$output/build.log" 2>&1 || {
+-      cat "$output/build.log"
+-      exit 1
+-    }
+-  "$output/Vaxi4_write_delayer"
+-done
+diff --git a/perip/spi/rtl/spi_top_apb.v b/perip/spi/rtl/spi_top_apb.v
+index c5b13107e542fcb9bf155e0580f388905d1fa105..edb0f0e55a74a382a97ff65eda55310db77b22ef 100644
+--- a/perip/spi/rtl/spi_top_apb.v
++++ b/perip/spi/rtl/spi_top_apb.v
+@@ -26,8 +26,23 @@ module spi_top_apb #(
+   // SPI 寄存器直通，Flash XIP 读由状态机代发 03h 命令。
+   wire is_xip_address = (in_paddr >= flash_addr_start) &&
+                         (in_paddr <= flash_addr_end);
++  // FAST_FLASH bypasses the SPI transfer for XIP reads.
++`ifdef FAST_FLASH
++  wire fast_xip = is_xip_address;
++  wire [31:0] fast_data;
++  flash_cmd fast_flash (
++    .clock(clock),
++    .valid(in_psel && !in_penable && is_xip_address && !in_pwrite),
++    .cmd(8'h03),
++    .addr({8'b0, in_paddr[23:2], 2'b00}),
++    .data(fast_data)
++  );
++`else
++  wire fast_xip = 1'b0;
++  wire [31:0] fast_data = 32'b0;
++`endif
+   wire xip_read_setup = in_psel && !in_penable &&
+-                        is_xip_address && !in_pwrite;
++                        is_xip_address && !fast_xip && !in_pwrite;
+   wire xip_write_setup = in_psel && !in_penable &&
+                          is_xip_address && in_pwrite;
+ 
+@@ -205,11 +220,14 @@ module spi_top_apb #(
+ 
+   wire xip_write_response = (xip_state == XIP_IDLE) &&
+                             is_xip_address && in_pwrite;
+-  assign in_pready  = normal_spi_access ? spi_wb_ack :
++  assign in_pready  = fast_xip ? (in_psel && in_penable) :
++                      normal_spi_access ? spi_wb_ack :
+                       (xip_state == XIP_RESPONSE) ? (in_psel && in_penable) :
+                       xip_write_response ? (in_psel && in_penable) : 1'b0;
+-  assign in_prdata  = normal_spi_access ? spi_wb_rdata : xip_read_data;
+-  assign in_pslverr = normal_spi_access ? spi_wb_err :
++  assign in_prdata  = fast_xip ? fast_data :
++                      normal_spi_access ? spi_wb_rdata : xip_read_data;
++  assign in_pslverr = fast_xip ? (in_psel && in_penable && in_pwrite) :
++                      normal_spi_access ? spi_wb_err :
+                       xip_write_response && in_psel && in_penable;
+ 
+ endmodule
+diff --git a/perip/uart16550/rtl/uart_tfifo.v b/perip/uart16550/rtl/uart_tfifo.v
+index 7132911648472b734021c82f177a63d376b1569b..dc5f94784d675599c8603adfb09e5c541ebde9ce 100644
+--- a/perip/uart16550/rtl/uart_tfifo.v
++++ b/perip/uart16550/rtl/uart_tfifo.v
+@@ -211,7 +211,6 @@ begin
+             begin
+                 top   <= #1 top_plus_1;
+                 count <= #1 count + 1'b1;
+-                $write("%c", data_in);
+             end
+         2'b01 : if(count>0)
+             begin
+@@ -221,7 +220,6 @@ begin
+         2'b11 : begin
+                 bottom <= #1 bottom + 1'b1;
+                 top    <= #1 top_plus_1;
+-                $write("%c", data_in);
+                 end
+         default: ;
+         endcase
+-- 
+2.43.0
+

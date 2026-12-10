@@ -1,0 +1,9 @@
+mainmenu "NEMU build defaults"
+
+config ISA
+	string "Instruction set (riscv32e or riscv32)"
+	default "riscv32e"
+
+config PLATFORM
+	string "Platform (core or soc)"
+	default "core"

@@ -1,0 +1,53 @@
+From 76e7227ab3f05dd89e0fdb0f459326eb6df47f2d Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 20 Aug 2026 23:16:51 +0800
+Subject: [PATCH 11/23] =?UTF-8?q?=E5=AE=9E=E7=8E=B0=20SPI=20=E4=BD=8D?=
+ =?UTF-8?q?=E5=8F=8D=E8=BD=AC?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/bitrev/bitrev.v | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/perip/bitrev/bitrev.v b/perip/bitrev/bitrev.v
+index f1c3b3637d3c9c936477dcacd9d7fc23f335ed91..21195374021af33c1c339eb1cd2e0ab8a4bf4584 100644
+--- a/perip/bitrev/bitrev.v
++++ b/perip/bitrev/bitrev.v
+@@ -4,5 +4,31 @@ module bitrev (
+   input  mosi,
+   output miso
+ );
+-  assign miso = 1'b1;
++  reg [7:0] data;
++  reg [2:0] cnt;
++  reg       out_en;
++  always @(posedge sck or posedge ss) begin
++    if (ss) begin
++      data <= 8'b0;
++      cnt <= 3'd0;
++      out_en <= 1'b0;
++    end else if (!out_en) begin
++      data[cnt] <= mosi;
++      if (cnt == 3'd7) begin
++        out_en <= 1'b1;
++      end else begin
++        cnt <= cnt + 3'd1;
++      end
++    end else begin
++      cnt <= cnt - 3'd1;
++    end
++  end
++
++  reg miso_q;
++  always @(negedge sck or posedge ss) begin
++    if (ss) miso_q <= 1'b1;
++    else miso_q <= out_en ? data[cnt] : 1'b1;
++  end
++  assign miso = miso_q;
++
+ endmodule
+-- 
+2.43.0
+

@@ -1,0 +1,29 @@
+From 635734c83120bb293b2f23f8a001e0de12a5228c Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Fri, 9 Oct 2026 09:45:24 +0800
+Subject: [PATCH 20/23] =?UTF-8?q?=E5=90=AF=E7=94=A8=20SDRAM=20AXI=20?=
+ =?UTF-8?q?=E7=AA=81=E5=8F=91=E4=BC=A0=E8=BE=93?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ src/Top.scala | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/Top.scala b/src/Top.scala
+index c00378a687e0a5abe9b193a46de901257ac051cf..2913155b116fb91fef7e90d87d99a7f0a6452af1 100644
+--- a/src/Top.scala
++++ b/src/Top.scala
+@@ -7,7 +7,7 @@ import freechips.rocketchip.diplomacy.LazyModule
+ 
+ object Config {
+   def hasChipLink: Boolean = false
+-  def sdramUseAXI: Boolean = false
++  def sdramUseAXI: Boolean = true
+ }
+ 
+ class ysyxSoCTop extends Module {
+-- 
+2.43.0
+

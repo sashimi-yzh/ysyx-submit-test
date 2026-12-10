@@ -1,0 +1,341 @@
+From 7523f79345dadde21ef4f9058879df79b9afe108 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Sat, 5 Sep 2026 09:18:44 +0800
+Subject: [PATCH 16/23] =?UTF-8?q?=E4=BF=9D=E7=95=99=20AXI=20=E8=AF=BB?=
+ =?UTF-8?q?=E5=93=8D=E5=BA=94=E7=9A=84=E8=BF=94=E5=9B=9E=E9=A1=BA=E5=BA=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/axi4_delayer.sv | 188 ++++++++++++++++++-------------------
+ 1 file changed, 90 insertions(+), 98 deletions(-)
+
+diff --git a/perip/amba/axi4_delayer.sv b/perip/amba/axi4_delayer.sv
+index d05a2d4f8c979b42126001b817f9e575503b5cf2..95a543c77b0ad64695e01a5f50902e071920b85c 100644
+--- a/perip/amba/axi4_delayer.sv
++++ b/perip/amba/axi4_delayer.sv
+@@ -121,8 +121,8 @@ module axi4_read_delayer #(
+ );
+ 
+   localparam int unsigned R_TXN_IDX_W = (R_TXN_DEPTH <= 1) ? 1 : $clog2(R_TXN_DEPTH);
+-  localparam int unsigned R_ROB_IDX_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH);
+-  localparam int unsigned R_ROB_CNT_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH + 1);
++  localparam int unsigned R_FIFO_IDX_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH);
++  localparam int unsigned R_FIFO_CNT_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH + 1);
+   localparam int unsigned R_BURST_CNT_W = (MAX_BURST_BEATS <= 1) ? 1 : $clog2(MAX_BURST_BEATS + 1);
+   localparam int unsigned CLK_RATE_Q_WIDTH = CLK_RATE_INT_BITS + CLK_RATE_FRAC_BITS;
+   localparam longint unsigned CLK_RATE_SCALE = (64'd1 << CLK_RATE_FRAC_BITS);
+@@ -130,8 +130,8 @@ module axi4_read_delayer #(
+   typedef logic [IN_AXI_ID_WIDTH-1:0] in_axi_id_t;
+   typedef logic [OUT_AXI_ID_WIDTH-1:0] out_axi_id_t;
+   typedef logic [R_TXN_IDX_W-1:0] r_txn_idx_t;
+-  typedef logic [R_ROB_IDX_W-1:0] r_rob_idx_t;
+-  typedef logic [R_ROB_CNT_W-1:0] r_rob_cnt_t;
++  typedef logic [R_FIFO_IDX_W-1:0] r_fifo_idx_t;
++  typedef logic [R_FIFO_CNT_W-1:0] r_fifo_cnt_t;
+   typedef logic [R_BURST_CNT_W-1:0] r_burst_cnt_t;
+   typedef logic [TIME_CNT_WIDTH-1:0] time_cnt_t;
+   typedef logic [CLK_RATE_Q_WIDTH-1:0] clk_rate_q_t;
+@@ -153,13 +153,10 @@ module axi4_read_delayer #(
+   } entry_state_t;
+ 
+   typedef struct packed {
+-    txn_state_t   state;
+-    in_axi_id_t   original_id;
+-    r_rob_idx_t   beat_base;
+-    r_burst_cnt_t beat_count;
+-    r_burst_cnt_t recv_count;
+-    time_cnt_t    start_cpu_cnt;
+-    time_cnt_t    start_mem_cnt;
++    txn_state_t state;
++    in_axi_id_t original_id;
++    time_cnt_t  start_cpu_cnt;
++    time_cnt_t  start_mem_cnt;
+   } r_txn_entry_t;
+ 
+   typedef struct packed {
+@@ -169,7 +166,7 @@ module axi4_read_delayer #(
+     logic [1:0]                rresp;
+     logic                      rlast;
+     time_cnt_t                 target_mem_cnt;
+-  } r_rob_entry_t;
++  } r_fifo_entry_t;
+ 
+ `ifndef SYNTHESIS
+   initial begin
+@@ -184,14 +181,14 @@ module axi4_read_delayer #(
+   logic mem_clk_edge;
+ 
+   r_txn_entry_t r_txn[R_TXN_DEPTH];
+-  r_rob_entry_t r_rob[R_ROB_DEPTH];
+-  r_rob_idx_t ar_beat_ptr, r_ptr;
+-  r_rob_cnt_t r_rob_used_count;
++  r_fifo_entry_t r_fifo[R_ROB_DEPTH];
++  r_fifo_idx_t r_fifo_wptr, r_fifo_rptr;
++  r_fifo_cnt_t r_reserved_count;
+ 
+-  logic txn_alloc_found;
++  logic txn_alloc_found, same_id_busy;
+   r_txn_idx_t txn_alloc_idx;
+   r_burst_cnt_t ar_need_beats;
+-  logic ar_burst_supported, ar_space_enough;
++  logic ar_space_enough;
+ 
+   logic ar_hold_valid;
+   out_axi_id_t ar_hold_id;
+@@ -203,19 +200,35 @@ module axi4_read_delayer #(
+ 
+   logic r_match;
+   r_txn_idx_t r_match_txn_idx;
+-  r_rob_idx_t r_match_rob_idx;
+   in_axi_id_t r_match_original_id;
+   time_cnt_t r_match_start_cpu, r_match_start_mem;
+-  logic r_match_expected_last, out_r_fire;
++  logic out_r_fire;
+   time_cnt_t r_raw_latency, r_target_mem_cnt;
+   logic in_r_fire;
+ 
+   // AR 分配
+ 
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      r_reserved_count <= '0;
++    end else begin
++      case ({
++        ar_alloc_fire, in_r_fire
++      })
++        2'b10:   r_reserved_count <= r_reserved_count + r_fifo_cnt_t'(ar_need_beats);
++        2'b01:   r_reserved_count <= r_reserved_count - r_fifo_cnt_t'(1);
++        2'b11: begin
++          r_reserved_count <= r_reserved_count + r_fifo_cnt_t'(ar_need_beats) - r_fifo_cnt_t'(1);
++        end
++        default: ;
++      endcase
++    end
++  end
++
+   always_comb begin
+-    ar_burst_supported = (in_arlen < MAX_BURST_BEATS);
+-    ar_need_beats = ar_burst_supported ? r_burst_cnt_t'(in_arlen) + r_burst_cnt_t'(1) : '0;
+-    ar_space_enough = ar_burst_supported && ((R_ROB_DEPTH - r_rob_used_count) >= ar_need_beats);
++    ar_need_beats = r_burst_cnt_t'(in_arlen) + r_burst_cnt_t'(1);
++    ar_space_enough = ((r_fifo_cnt_t'(R_ROB_DEPTH) - r_reserved_count) >=
++                       r_fifo_cnt_t'(ar_need_beats));
+   end
+ 
+   always_comb begin
+@@ -229,7 +242,15 @@ module axi4_read_delayer #(
+     end
+   end
+ 
+-  assign in_arready = mem_clk_edge && !ar_hold_valid && txn_alloc_found && ar_space_enough;
++  always_comb begin
++    same_id_busy = 1'b0;
++    for (int unsigned i = 0; i < R_TXN_DEPTH; i++) begin
++      if ((r_txn[i].state != TXN_IDLE) && (r_txn[i].original_id == in_arid)) same_id_busy = 1'b1;
++    end
++  end
++
++  assign in_arready = mem_clk_edge && !ar_hold_valid && txn_alloc_found &&
++                      !same_id_busy && ar_space_enough;
+   assign ar_alloc_fire = in_arvalid && in_arready;
+   assign out_arvalid = ar_hold_valid || ar_alloc_fire;
+   assign out_arid = ar_hold_valid ? ar_hold_id : out_axi_id_t'(txn_alloc_idx);
+@@ -250,9 +271,6 @@ module axi4_read_delayer #(
+           TXN_IDLE: begin
+             if (ar_alloc_fire && (txn_alloc_idx == r_txn_idx_t'(i))) begin
+               r_txn[i].original_id <= in_arid;
+-              r_txn[i].beat_base <= ar_beat_ptr;
+-              r_txn[i].beat_count <= ar_need_beats;
+-              r_txn[i].recv_count <= '0;
+               r_txn[i].start_cpu_cnt <= out_clk_cnt;
+               r_txn[i].start_mem_cnt <= mem_clk_now;
+               r_txn[i].state <= (out_ar_fire && (out_arid == out_axi_id_t'(i))) ? TXN_INFLIGHT : TXN_ISSUE;
+@@ -264,14 +282,8 @@ module axi4_read_delayer #(
+           end
+ 
+           TXN_INFLIGHT: begin
+-            if (out_r_fire && (r_match_txn_idx == r_txn_idx_t'(i))) begin
+-              if (r_match_expected_last) begin
+-                r_txn[i].state <= TXN_IDLE;
+-                r_txn[i].recv_count <= '0;
+-              end else begin
+-                r_txn[i].recv_count <= r_txn[i].recv_count + r_burst_cnt_t'(1);
+-              end
+-            end
++            if (out_r_fire && out_rlast && (r_match_txn_idx == r_txn_idx_t'(i)))
++              r_txn[i].state <= TXN_IDLE;
+           end
+ 
+           default: r_txn[i].state <= TXN_IDLE;
+@@ -300,31 +312,16 @@ module axi4_read_delayer #(
+     end
+   end
+ 
+-  // Beat ROB allocation
++  // R FIFO
+ 
+   always_ff @(posedge clock) begin
+-    if (reset) ar_beat_ptr <= '0;
+-    else if (ar_alloc_fire) ar_beat_ptr <= ar_beat_ptr + r_rob_idx_t'(ar_need_beats);
++    if (reset) r_fifo_wptr <= '0;
++    else if (out_r_fire) r_fifo_wptr <= r_fifo_wptr + r_fifo_idx_t'(1);
+   end
+ 
+   always_ff @(posedge clock) begin
+-    if (reset) r_ptr <= '0;
+-    else if (in_r_fire) r_ptr <= r_ptr + r_rob_idx_t'(1);
+-  end
+-
+-  always_ff @(posedge clock) begin
+-    if (reset) begin
+-      r_rob_used_count <= '0;
+-    end else begin
+-      case ({
+-        ar_alloc_fire, in_r_fire
+-      })
+-        2'b10: r_rob_used_count <= r_rob_used_count + r_rob_cnt_t'(ar_need_beats);
+-        2'b01: r_rob_used_count <= r_rob_used_count - r_rob_cnt_t'(1);
+-        2'b11: r_rob_used_count <= r_rob_used_count + r_rob_cnt_t'(ar_need_beats) - r_rob_cnt_t'(1);
+-        default: ;
+-      endcase
+-    end
++    if (reset) r_fifo_rptr <= '0;
++    else if (in_r_fire) r_fifo_rptr <= r_fifo_rptr + r_fifo_idx_t'(1);
+   end
+ 
+   // R 回填
+@@ -332,25 +329,18 @@ module axi4_read_delayer #(
+   always_comb begin
+     r_match = 1'b0;
+     r_match_txn_idx = '0;
+-    r_match_rob_idx = '0;
+     r_match_original_id = '0;
+     r_match_start_cpu = '0;
+     r_match_start_mem = '0;
+-    r_match_expected_last = 1'b0;
+ 
+-    if (out_rvalid && ($unsigned(out_rid) < R_TXN_DEPTH)) begin
++    if (out_rvalid) begin
+       r_match_txn_idx = r_txn_idx_t'(out_rid);
+       if ((r_txn[r_match_txn_idx].state == TXN_INFLIGHT) &&
+-          (r_txn[r_match_txn_idx].recv_count < r_txn[r_match_txn_idx].beat_count)) begin
+-        r_match_rob_idx = r_txn[r_match_txn_idx].beat_base + r_rob_idx_t'(r_txn[r_match_txn_idx].recv_count);
+-        if (r_rob[r_match_rob_idx].state == ENTRY_IDLE) begin
+-          r_match = 1'b1;
+-          r_match_original_id = r_txn[r_match_txn_idx].original_id;
+-          r_match_start_cpu = r_txn[r_match_txn_idx].start_cpu_cnt;
+-          r_match_start_mem = r_txn[r_match_txn_idx].start_mem_cnt;
+-          r_match_expected_last = (r_txn[r_match_txn_idx].recv_count ==
+-                                   r_txn[r_match_txn_idx].beat_count - r_burst_cnt_t'(1));
+-        end
++          (r_fifo[r_fifo_wptr].state == ENTRY_IDLE)) begin
++        r_match = 1'b1;
++        r_match_original_id = r_txn[r_match_txn_idx].original_id;
++        r_match_start_cpu = r_txn[r_match_txn_idx].start_cpu_cnt;
++        r_match_start_mem = r_txn[r_match_txn_idx].start_mem_cnt;
+       end
+     end
+   end
+@@ -360,44 +350,44 @@ module axi4_read_delayer #(
+   assign r_raw_latency = out_r_fire ? (out_clk_cnt - r_match_start_cpu) : '0;
+   assign r_target_mem_cnt = out_r_fire ? (r_match_start_mem + r_raw_latency) : '0;
+ 
+-  always_ff @(posedge clock) begin : r_rob_update
++  always_ff @(posedge clock) begin : r_fifo_update
+     for (int unsigned i = 0; i < R_ROB_DEPTH; i++) begin
+       if (reset) begin
+-        r_rob[i] <= '0;
++        r_fifo[i] <= '0;
+       end else begin
+-        case (r_rob[i].state)
++        case (r_fifo[i].state)
+           ENTRY_IDLE: begin
+-            if (out_r_fire && (r_match_rob_idx == r_rob_idx_t'(i))) begin
+-              r_rob[i].original_id <= r_match_original_id;
+-              r_rob[i].rdata <= out_rdata;
+-              r_rob[i].rresp <= out_rresp;
+-              r_rob[i].rlast <= out_rlast;
+-              r_rob[i].target_mem_cnt <= r_target_mem_cnt;
+-              r_rob[i].state <= (mem_clk_now >= r_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
++            if (out_r_fire && (r_fifo_wptr == r_fifo_idx_t'(i))) begin
++              r_fifo[i].original_id <= r_match_original_id;
++              r_fifo[i].rdata <= out_rdata;
++              r_fifo[i].rresp <= out_rresp;
++              r_fifo[i].rlast <= out_rlast;
++              r_fifo[i].target_mem_cnt <= r_target_mem_cnt;
++              r_fifo[i].state <= (mem_clk_now == r_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
+             end
+           end
+ 
+           ENTRY_DELAY: begin
+-            if (mem_clk_edge && (mem_clk_now >= r_rob[i].target_mem_cnt))
+-              r_rob[i].state <= ENTRY_RESP;
++            if (mem_clk_edge && (mem_clk_now == r_fifo[i].target_mem_cnt))
++              r_fifo[i].state <= ENTRY_RESP;
+           end
+ 
+           ENTRY_RESP: begin
+-            if (in_r_fire && (r_ptr == r_rob_idx_t'(i))) r_rob[i].state <= ENTRY_IDLE;
++            if (in_r_fire && (r_fifo_rptr == r_fifo_idx_t'(i))) r_fifo[i].state <= ENTRY_IDLE;
+           end
+ 
+-          default: r_rob[i].state <= ENTRY_IDLE;
++          default: r_fifo[i].state <= ENTRY_IDLE;
+         endcase
+       end
+     end
+   end
+ 
+-  // 全局按 ROB 顺序返回。
+-  assign in_rvalid = (r_rob[r_ptr].state == ENTRY_RESP);
+-  assign in_rid = r_rob[r_ptr].original_id;
+-  assign in_rdata = r_rob[r_ptr].rdata;
+-  assign in_rresp = r_rob[r_ptr].rresp;
+-  assign in_rlast = r_rob[r_ptr].rlast;
++  // 按下游 R 通道的握手顺序返回。
++  assign in_rvalid = (r_fifo[r_fifo_rptr].state == ENTRY_RESP);
++  assign in_rid = r_fifo[r_fifo_rptr].original_id;
++  assign in_rdata = r_fifo[r_fifo_rptr].rdata;
++  assign in_rresp = r_fifo[r_fifo_rptr].rresp;
++  assign in_rlast = r_fifo[r_fifo_rptr].rlast;
+   assign in_r_fire = in_rvalid && in_rready;
+ 
+   // 定点相位累加模拟 MEM 时钟。
+@@ -424,19 +414,21 @@ module axi4_read_delayer #(
+ `ifndef SYNTHESIS
+   always_ff @(posedge clock) begin
+     if (!reset) begin
+-      if (out_rvalid && ($unsigned(out_rid) >= R_TXN_DEPTH))
+-        $error("Invalid internal RID: %0d", out_rid);
+-      if (out_rvalid && ($unsigned(
+-              out_rid
+-          ) < R_TXN_DEPTH) && (r_txn[r_txn_idx_t'(out_rid)].state != TXN_INFLIGHT))
+-        $error("R beat for non-inflight transaction: RID=%0d", out_rid);
+-      if (out_r_fire && (out_rlast != r_match_expected_last))
++      if (in_arvalid && (in_arlen > 8'(MAX_BURST_BEATS - 1)))
+         $error(
+-            "RLAST mismatch: RID=%0d expected=%0b actual=%0b",
+-            out_rid,
+-            r_match_expected_last,
+-            out_rlast
++            "Unsupported AR burst length: ARLEN=%0d MAX_BURST_BEATS=%0d", in_arlen, MAX_BURST_BEATS
+         );
++      if (out_rvalid && (out_rid > out_axi_id_t'(R_TXN_DEPTH - 1)))
++        $error("Invalid internal RID: %0d", out_rid);
++      if (out_rvalid && (out_rid <= out_axi_id_t'(R_TXN_DEPTH - 1)) &&
++          (r_txn[r_txn_idx_t'(out_rid)].state != TXN_INFLIGHT))
++        $error("R beat for non-inflight transaction: RID=%0d", out_rid);
++      if (out_rvalid && (out_rid <= out_axi_id_t'(R_TXN_DEPTH - 1)) &&
++          (r_txn[r_txn_idx_t'(out_rid)].state == TXN_INFLIGHT) &&
++          (r_fifo[r_fifo_wptr].state != ENTRY_IDLE))
++        $error("R FIFO overflow: write pointer %0d is not idle", r_fifo_wptr);
++      if (r_reserved_count > r_fifo_cnt_t'(R_ROB_DEPTH))
++        $error("R reserved beat count overflow: %0d", r_reserved_count);
+     end
+   end
+ `endif
+-- 
+2.43.0
+

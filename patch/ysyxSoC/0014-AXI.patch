@@ -1,0 +1,494 @@
+From ac6b9a2366acb917978f446f8b8e7c540a3acb8a Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 3 Sep 2026 11:55:16 +0800
+Subject: [PATCH 14/23] =?UTF-8?q?=E5=AE=9E=E7=8E=B0=20AXI=20=E5=8D=95?=
+ =?UTF-8?q?=E6=AC=A1=E8=AF=BB=E4=BC=A0=E8=BE=93=E5=BB=B6=E8=BF=9F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/apb_delayer.v   |   4 +-
+ perip/amba/axi4_delayer.sv | 344 +++++++++++++++++++++++++++++++++++++
+ perip/amba/axi4_delayer.v  |  96 -----------
+ 3 files changed, 346 insertions(+), 98 deletions(-)
+ create mode 100644 perip/amba/axi4_delayer.sv
+ delete mode 100644 perip/amba/axi4_delayer.v
+
+diff --git a/perip/amba/apb_delayer.v b/perip/amba/apb_delayer.v
+index 16c108e519bab5bfd325791f33349bc9b216a972..49454c77096b6c7d9fb5b3e498bb0a1eb36fb8ed 100644
+--- a/perip/amba/apb_delayer.v
++++ b/perip/amba/apb_delayer.v
+@@ -39,7 +39,7 @@ module apb_delayer #(
+   reg [31:0] apb_rdata;
+   reg        apb_slverr;
+ 
+-  always @(posedge clock or posedge reset) begin
++  always @(posedge clock) begin
+     if (reset) state_q <= IDLE;
+     else state_q <= state_d;
+   end
+@@ -55,7 +55,7 @@ module apb_delayer #(
+   end
+ 
+   // 用定点计数模拟慢设备时钟，计入下游等待时间。
+-  always @(posedge clock or posedge reset) begin
++  always @(posedge clock) begin
+     if (reset) delay_cnt_q <= 32'b0;
+     else delay_cnt_q <= delay_cnt_d;
+   end
+diff --git a/perip/amba/axi4_delayer.sv b/perip/amba/axi4_delayer.sv
+new file mode 100644
+index 0000000000000000000000000000000000000000..9003e7766fb4411dc204701bd8c73e72bce9e0b0
+--- /dev/null
++++ b/perip/amba/axi4_delayer.sv
+@@ -0,0 +1,344 @@
++module axi4_delayer #(
++    parameter int unsigned R_ROB_DEPTH = 16,
++    // 虚拟 MEM 周期 / CPU 周期倍率
++    //
++    // 例如：
++    //   1.0  : 1 个 MEM 周期 = 1 个 CPU 周期
++    //   3.14 : 1 个 MEM 周期 ≈ 3.14 个 CPU 周期
++    //   10.0 : 1 个 MEM 周期 = 10 个 CPU 周期
++    //
++    // 使用 16 位无符号 Q8.8 定点表示，取值范围为 [1.0, 256.0)，仅在展开阶段使用 real 类型。
++    parameter real CLK_RATE_REAL = 3.1415926
++) (
++    input  logic        clock,
++    input  logic        reset,
++    output logic        in_arready,
++    input  logic        in_arvalid,
++    input  logic [ 3:0] in_arid,
++    input  logic [31:0] in_araddr,
++    input  logic [ 7:0] in_arlen,
++    input  logic [ 2:0] in_arsize,
++    input  logic [ 1:0] in_arburst,
++    input  logic        in_rready,
++    output logic        in_rvalid,
++    output logic [ 3:0] in_rid,
++    output logic [31:0] in_rdata,
++    output logic [ 1:0] in_rresp,
++    output logic        in_rlast,
++    output logic        in_awready,
++    input  logic        in_awvalid,
++    input  logic [ 3:0] in_awid,
++    input  logic [31:0] in_awaddr,
++    input  logic [ 7:0] in_awlen,
++    input  logic [ 2:0] in_awsize,
++    input  logic [ 1:0] in_awburst,
++    output logic        in_wready,
++    input  logic        in_wvalid,
++    input  logic [31:0] in_wdata,
++    input  logic [ 3:0] in_wstrb,
++    input  logic        in_wlast,
++    input  logic        in_bready,
++    output logic        in_bvalid,
++    output logic [ 3:0] in_bid,
++    output logic [ 1:0] in_bresp,
++    input  logic        out_arready,
++    output logic        out_arvalid,
++    output logic [ 3:0] out_arid,
++    output logic [31:0] out_araddr,
++    output logic [ 7:0] out_arlen,
++    output logic [ 2:0] out_arsize,
++    output logic [ 1:0] out_arburst,
++    output logic        out_rready,
++    input  logic        out_rvalid,
++    input  logic [ 3:0] out_rid,
++    input  logic [31:0] out_rdata,
++    input  logic [ 1:0] out_rresp,
++    input  logic        out_rlast,
++    input  logic        out_awready,
++    output logic        out_awvalid,
++    output logic [ 3:0] out_awid,
++    output logic [31:0] out_awaddr,
++    output logic [ 7:0] out_awlen,
++    output logic [ 2:0] out_awsize,
++    output logic [ 1:0] out_awburst,
++    input  logic        out_wready,
++    output logic        out_wvalid,
++    output logic [31:0] out_wdata,
++    output logic [ 3:0] out_wstrb,
++    output logic        out_wlast,
++    output logic        out_bready,
++    input  logic        out_bvalid,
++    input  logic [ 3:0] out_bid,
++    input  logic [ 1:0] out_bresp
++);
++  // 参数与类型定义
++  localparam int unsigned Q_FRAC_BITS = 8;
++  localparam int unsigned R_ROB_IDX_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH);
++
++  typedef logic [15:0] q8_8_t;
++  typedef logic [3:0] axi_id_t;
++  typedef logic [R_ROB_IDX_W-1:0] r_rob_idx_t;
++
++  localparam q8_8_t Q_ONE = 16'h0100;
++  localparam q8_8_t CLK_RATE_Q = q8_8_t'($rtoi(CLK_RATE_REAL * (1 << Q_FRAC_BITS) + 0.5));
++  localparam q8_8_t MEM_PHASE_LIMIT = CLK_RATE_Q - Q_ONE;
++  localparam r_rob_idx_t R_ROB_LAST_IDX = r_rob_idx_t'(R_ROB_DEPTH - 1);
++
++  typedef enum logic [2:0] {
++    ENTRY_IDLE,
++    ENTRY_ISSUE,
++    ENTRY_INFLIGHT,
++    ENTRY_DELAY,
++    ENTRY_RESP
++  } entry_state_t;
++  typedef struct packed {
++    entry_state_t state;
++    // 上游原始 AXI ID
++    axi_id_t      original_id;
++    // 下游返回数据
++    logic [31:0]  rdata;
++    logic [1:0]   rresp;
++    logic         rlast;
++    // 请求被上游接受时的 CPU 周期
++    logic [31:0]  start_cpu_cnt;
++    // ENTRY_ISSUE / ENTRY_INFLIGHT：请求开始时的 MEM 周期
++    // ENTRY_DELAY：最终响应对应的目标 MEM 周期
++    // 因此同一个寄存器在不同状态复用
++    logic [31:0]  mem_cnt_mark;
++  } r_rob_entry_t;
++
++  function automatic r_rob_idx_t r_ptr_inc(input r_rob_idx_t ptr);
++    if (ptr == R_ROB_LAST_IDX) r_ptr_inc = '0;
++    else r_ptr_inc = ptr + 1'b1;
++  endfunction
++
++  // 内部信号定义
++
++  // CPU/MEM 周期计数
++  logic         [31:0] out_clk_cnt;
++  q8_8_t               mem_phase;
++  q8_8_t               mem_phase_next;
++  logic                mem_clk_edge;
++  logic         [31:0] mem_clk_cnt;
++  logic         [31:0] mem_clk_now;
++
++  // 读响应重排序缓冲区及指针
++  r_rob_entry_t        r_rob             [R_ROB_DEPTH];
++  r_rob_idx_t          ar_ptr;
++  r_rob_idx_t          r_ptr;
++
++  // AR 请求通路及保持寄存器
++  logic                ar_hold_valid;
++  axi_id_t             ar_hold_id;
++  logic         [31:0] ar_hold_addr;
++  logic         [ 7:0] ar_hold_len;
++  logic         [ 2:0] ar_hold_size;
++  logic         [ 1:0] ar_hold_burst;
++  logic                ar_entry_free;
++  logic                ar_bypass_valid;
++  logic                ar_alloc_fire;
++  logic                out_ar_fire;
++
++  // R 响应匹配及延迟计算
++  logic                r_match;
++  logic         [31:0] r_match_start_cpu;
++  logic         [31:0] r_match_start_mem;
++  logic                out_r_fire;
++  logic         [31:0] r_raw_latency;
++  logic         [31:0] r_target_mem_cnt;
++  logic                in_r_fire;
++
++  // 读请求接收及下游 AR 输出
++  assign ar_entry_free = (r_rob[ar_ptr].state == ENTRY_IDLE);
++  // 只有虚拟 MEM 边沿到来才允许接受新 AR，保持寄存器中已有请求时不能继续接收。
++  assign in_arready = mem_clk_edge && !ar_hold_valid && ar_entry_free;
++  assign ar_alloc_fire = in_arvalid && in_arready;
++  // 保持寄存器为空时，新请求可以直接旁路到下游。
++  assign ar_bypass_valid = ar_alloc_fire;
++  assign out_arvalid = ar_hold_valid || ar_bypass_valid;
++  assign out_arid = ar_hold_valid ? ar_hold_id : axi_id_t'(ar_ptr);
++  assign out_araddr = ar_hold_valid ? ar_hold_addr : in_araddr;
++  assign out_arlen = ar_hold_valid ? ar_hold_len : in_arlen;
++  assign out_arsize = ar_hold_valid ? ar_hold_size : in_arsize;
++  assign out_arburst = ar_hold_valid ? ar_hold_burst : in_arburst;
++  assign out_ar_fire = out_arvalid && out_arready;
++
++  // 读响应重排序缓冲区核心状态机
++  always_ff @(posedge clock) begin : r_rob_update
++    for (int unsigned i = 0; i < R_ROB_DEPTH; i++) begin
++      if (reset) begin
++        r_rob[i].state <= ENTRY_IDLE;
++        r_rob[i].original_id <= 4'd0;
++        r_rob[i].rdata <= 32'd0;
++        r_rob[i].rresp <= 2'd0;
++        r_rob[i].rlast <= 1'b0;
++        r_rob[i].start_cpu_cnt <= 32'd0;
++        r_rob[i].mem_cnt_mark <= 32'd0;
++      end else begin
++        unique case (r_rob[i].state)
++          ENTRY_IDLE: begin
++            if (ar_alloc_fire && (ar_ptr == r_rob_idx_t'(i))) begin
++              r_rob[i].original_id   <= in_arid;
++              r_rob[i].start_cpu_cnt <= out_clk_cnt;
++              r_rob[i].mem_cnt_mark  <= mem_clk_now;
++              // 如果同周期下游也已就绪，AR 已经直接完成握手。
++              if (out_ar_fire && (out_arid == axi_id_t'(i))) begin
++                r_rob[i].state <= ENTRY_INFLIGHT;
++              end else begin
++                r_rob[i].state <= ENTRY_ISSUE;
++              end
++            end
++          end
++          ENTRY_ISSUE: begin
++            if (out_ar_fire && (out_arid == axi_id_t'(i))) begin
++              r_rob[i].state <= ENTRY_INFLIGHT;
++            end
++          end
++          ENTRY_INFLIGHT: begin
++            if (out_r_fire && (out_rid == axi_id_t'(i))) begin
++              r_rob[i].rdata <= out_rdata;
++              r_rob[i].rresp <= out_rresp;
++              r_rob[i].rlast <= out_rlast;
++              r_rob[i].mem_cnt_mark <= r_target_mem_cnt;
++              if (mem_clk_now >= r_target_mem_cnt) begin
++                r_rob[i].state <= ENTRY_RESP;
++              end else begin
++                r_rob[i].state <= ENTRY_DELAY;
++              end
++            end
++          end
++          ENTRY_DELAY: begin
++            if (mem_clk_edge && (mem_clk_now >= r_rob[i].mem_cnt_mark)) begin
++              r_rob[i].state <= ENTRY_RESP;
++            end
++          end
++          ENTRY_RESP: begin
++            if (in_rvalid && in_rready && (r_ptr == r_rob_idx_t'(i))) begin
++              r_rob[i].state <= ENTRY_IDLE;
++            end
++          end
++        endcase
++      end
++    end
++  end
++
++  // 上游 R 响应及顺序释放
++  assign in_rvalid = (r_rob[r_ptr].state == ENTRY_RESP);
++  assign in_rid = r_rob[r_ptr].original_id;
++  assign in_rdata = r_rob[r_ptr].rdata;
++  assign in_rresp = r_rob[r_ptr].rresp;
++  assign in_rlast = r_rob[r_ptr].rlast;
++  assign in_r_fire = in_rvalid && in_rready;
++
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      r_ptr <= '0;
++    end else if (in_r_fire) begin
++      r_ptr <= r_ptr_inc(r_ptr);
++    end
++  end
++
++  // AR 保持寄存器与分配指针维护
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      ar_hold_valid <= 1'b0;
++      ar_hold_id    <= 4'd0;
++      ar_hold_addr  <= 32'd0;
++      ar_hold_len   <= 8'd0;
++      ar_hold_size  <= 3'd0;
++      ar_hold_burst <= 2'd0;
++    end else begin
++      if (ar_hold_valid) begin
++        if (out_arready) ar_hold_valid <= 1'b0;
++      end else if (ar_alloc_fire && !out_arready) begin
++        ar_hold_valid <= 1'b1;
++        // 内部 ID 使用 ROB 索引。
++        ar_hold_id <= axi_id_t'(ar_ptr);
++        ar_hold_addr <= in_araddr;
++        ar_hold_len <= in_arlen;
++        ar_hold_size <= in_arsize;
++        ar_hold_burst <= in_arburst;
++      end
++    end
++  end
++
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      ar_ptr <= '0;
++    end else if (ar_alloc_fire) begin
++      ar_ptr <= r_ptr_inc(ar_ptr);
++    end
++  end
++
++  // 下游 R 响应匹配
++  always_comb begin
++    r_match = 1'b0;
++    r_match_start_cpu = 32'd0;
++    r_match_start_mem = 32'd0;
++    if (out_rvalid) begin
++      for (int unsigned i = 0; i < R_ROB_DEPTH; i++) begin
++        if ((out_rid == axi_id_t'(i)) && (r_rob[i].state == ENTRY_INFLIGHT)) begin
++          r_match = 1'b1;
++          r_match_start_cpu = r_rob[i].start_cpu_cnt;
++          r_match_start_mem = r_rob[i].mem_cnt_mark;
++        end
++      end
++    end
++  end
++  assign out_rready = r_match;
++  assign out_r_fire = out_rvalid && out_rready;
++
++  // R 响应延迟计算
++  always_comb begin
++    if (out_r_fire) begin
++      r_raw_latency = out_clk_cnt - r_match_start_cpu;
++      r_target_mem_cnt = r_match_start_mem + r_raw_latency;
++    end else begin
++      r_raw_latency    = 32'd0;
++      r_target_mem_cnt = 32'd0;
++    end
++  end
++
++  // 全局 CPU 周期计数器
++  always_ff @(posedge clock) begin
++    if (reset) out_clk_cnt <= 32'd0;
++    else out_clk_cnt <= out_clk_cnt + 1'b1;
++  end
++
++  // 定点相位累加模拟 MEM 时钟。
++  assign mem_clk_edge = (mem_phase >= MEM_PHASE_LIMIT);
++  assign mem_phase_next = mem_clk_edge ? mem_phase - MEM_PHASE_LIMIT : mem_phase + Q_ONE;
++  // 表示当前 CPU 时钟沿完成后的 MEM 计数值，ROB 状态变化也发生在这个 CPU 时钟沿。
++  assign mem_clk_now = mem_clk_cnt + (mem_clk_edge ? 32'd1 : 32'd0);
++
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      mem_phase   <= '0;
++      mem_clk_cnt <= 32'd0;
++    end else begin
++      mem_phase <= mem_phase_next;
++      if (mem_clk_edge) begin
++        mem_clk_cnt <= mem_clk_cnt + 1'b1;
++      end
++    end
++  end
++
++  // 写通路
++  assign in_awready = out_awready;
++  assign out_awvalid = in_awvalid;
++  assign out_awid = in_awid;
++  assign out_awaddr = in_awaddr;
++  assign out_awlen = in_awlen;
++  assign out_awsize = in_awsize;
++  assign out_awburst = in_awburst;
++  assign in_wready = out_wready;
++  assign out_wvalid = in_wvalid;
++  assign out_wdata = in_wdata;
++  assign out_wstrb = in_wstrb;
++  assign out_wlast = in_wlast;
++  assign out_bready = in_bready;
++  assign in_bvalid = out_bvalid;
++  assign in_bid = out_bid;
++  assign in_bresp = out_bresp;
++
++endmodule
+diff --git a/perip/amba/axi4_delayer.v b/perip/amba/axi4_delayer.v
+deleted file mode 100644
+index f692803b9232b18a26d1ecca97ea10ce95d32476..0000000000000000000000000000000000000000
+--- a/perip/amba/axi4_delayer.v
++++ /dev/null
+@@ -1,96 +0,0 @@
+-module axi4_delayer(
+-  input         clock,
+-  input         reset,
+-
+-  output        in_arready,
+-  input         in_arvalid,
+-  input  [3:0]  in_arid,
+-  input  [31:0] in_araddr,
+-  input  [7:0]  in_arlen,
+-  input  [2:0]  in_arsize,
+-  input  [1:0]  in_arburst,
+-  input         in_rready,
+-  output        in_rvalid,
+-  output [3:0]  in_rid,
+-  output [31:0] in_rdata,
+-  output [1:0]  in_rresp,
+-  output        in_rlast,
+-  output        in_awready,
+-  input         in_awvalid,
+-  input  [3:0]  in_awid,
+-  input  [31:0] in_awaddr,
+-  input  [7:0]  in_awlen,
+-  input  [2:0]  in_awsize,
+-  input  [1:0]  in_awburst,
+-  output        in_wready,
+-  input         in_wvalid,
+-  input  [31:0] in_wdata,
+-  input  [3:0]  in_wstrb,
+-  input         in_wlast,
+-                in_bready,
+-  output        in_bvalid,
+-  output [3:0]  in_bid,
+-  output [1:0]  in_bresp,
+-
+-  input         out_arready,
+-  output        out_arvalid,
+-  output [3:0]  out_arid,
+-  output [31:0] out_araddr,
+-  output [7:0]  out_arlen,
+-  output [2:0]  out_arsize,
+-  output [1:0]  out_arburst,
+-  output        out_rready,
+-  input         out_rvalid,
+-  input  [3:0]  out_rid,
+-  input  [31:0] out_rdata,
+-  input  [1:0]  out_rresp,
+-  input         out_rlast,
+-  input         out_awready,
+-  output        out_awvalid,
+-  output [3:0]  out_awid,
+-  output [31:0] out_awaddr,
+-  output [7:0]  out_awlen,
+-  output [2:0]  out_awsize,
+-  output [1:0]  out_awburst,
+-  input         out_wready,
+-  output        out_wvalid,
+-  output [31:0] out_wdata,
+-  output [3:0]  out_wstrb,
+-  output        out_wlast,
+-                out_bready,
+-  input         out_bvalid,
+-  input  [3:0]  out_bid,
+-  input  [1:0]  out_bresp
+-);
+-
+-  assign in_arready = out_arready;
+-  assign out_arvalid = in_arvalid;
+-  assign out_arid = in_arid;
+-  assign out_araddr = in_araddr;
+-  assign out_arlen = in_arlen;
+-  assign out_arsize = in_arsize;
+-  assign out_arburst = in_arburst;
+-  assign out_rready = in_rready;
+-  assign in_rvalid = out_rvalid;
+-  assign in_rid = out_rid;
+-  assign in_rdata = out_rdata;
+-  assign in_rresp = out_rresp;
+-  assign in_rlast = out_rlast;
+-  assign in_awready = out_awready;
+-  assign out_awvalid = in_awvalid;
+-  assign out_awid = in_awid;
+-  assign out_awaddr = in_awaddr;
+-  assign out_awlen = in_awlen;
+-  assign out_awsize = in_awsize;
+-  assign out_awburst = in_awburst;
+-  assign in_wready = out_wready;
+-  assign out_wvalid = in_wvalid;
+-  assign out_wdata = in_wdata;
+-  assign out_wstrb = in_wstrb;
+-  assign out_wlast = in_wlast;
+-  assign out_bready = in_bready;
+-  assign in_bvalid = out_bvalid;
+-  assign in_bid = out_bid;
+-  assign in_bresp = out_bresp;
+-
+-endmodule
+-- 
+2.43.0
+

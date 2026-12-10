@@ -1,0 +1,146 @@
+From b35bf2282b9bb7613d1b8c7793ec2449f43d207f Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Wed, 9 Dec 2026 12:16:17 +0800
+Subject: [PATCH 23/23] =?UTF-8?q?=E7=AE=80=E5=8C=96=20VGA=20=E5=B8=A7?=
+ =?UTF-8?q?=E6=8F=90=E4=BA=A4?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/vga/vga_top_apb.v | 93 +++++++++--------------------------------
+ 1 file changed, 20 insertions(+), 73 deletions(-)
+
+diff --git a/perip/vga/vga_top_apb.v b/perip/vga/vga_top_apb.v
+index 5183f92e8243a69f1bb05ce3228ebbdb7594d456..d1eb255632043ac89d01f6e707ed44569df5d90d 100644
+--- a/perip/vga/vga_top_apb.v
++++ b/perip/vga/vga_top_apb.v
+@@ -33,14 +33,11 @@ module vga_top_apb(
+   localparam V_TOTAL       = 10'd525;
+ 
+   localparam [18:0] VISIBLE_WORDS    = 19'd307200;
++  localparam [18:0] COPY_IDLE        = VISIBLE_WORDS + 19'd1;
+   localparam [18:0] CONTROL_WORD_ADDR = 19'h7fffe;
+   localparam [18:0] SYNC_WORD_ADDR    = 19'h7ffff;
+   localparam [31:0] VGA_CONTROL_VALUE = {16'd640, 16'd480};
+ 
+-  localparam [1:0] PRESENT_IDLE    = 2'd0;
+-  localparam [1:0] PRESENT_PENDING = 2'd1;
+-  localparam [1:0] PRESENT_ACTIVE  = 2'd2;
+-
+   reg [31:0] framebuffer [0:524287];
+   reg [31:0] frontbuffer [0:307199];
+ 
+@@ -49,23 +46,13 @@ module vga_top_apb(
+   wire control_selected = apb_word_addr == CONTROL_WORD_ADDR;
+   wire sync_selected = apb_word_addr == SYNC_WORD_ADDR;
+   wire framebuffer_selected = !control_selected && !sync_selected;
+-  wire visible_framebuffer_selected =
+-    framebuffer_selected && (apb_word_addr < VISIBLE_WORDS);
+ 
+-  reg [1:0] present_state;
++  reg       present_pending;
+   reg       front_valid;
+-  reg       next_pending;
+   reg [18:0] copy_word_addr;
+ 
+-  wire present_busy = present_state != PRESENT_IDLE;
+-  // 提交期间只开放已复制的可见地址，排队下一帧后再次冻结。
+-  wire copied_address = apb_word_addr < copy_word_addr;
+-  wire framebuffer_ready = !visible_framebuffer_selected ||
+-                           (present_state == PRESENT_IDLE) ||
+-                           ((present_state == PRESENT_ACTIVE) &&
+-                            !next_pending && copied_address);
+-
+-  assign in_pready = apb_access && (!framebuffer_selected || framebuffer_ready);
++  wire present_busy = present_pending || (copy_word_addr != COPY_IDLE);
++  assign in_pready = apb_access;
+ 
+   wire apb_write = in_pready && in_pwrite;
+   wire framebuffer_write = apb_write && framebuffer_selected;
+@@ -102,66 +89,26 @@ module vga_top_apb(
+   wire display_visible = horizontal_visible && vertical_visible;
+   wire frame_end = (horizontal_count == H_TOTAL - 1'b1) &&
+                    (vertical_count == V_TOTAL - 1'b1);
++  wire copy_requested = sync_write ? sync_write_nonzero : present_pending;
+ 
+-  // 帧边界开始复制，且每个像素都在扫描到它之前复制完成。
++  // 复制从帧边界开始，先于扫描到达每个像素。期间 CPU 可以继续写后缓冲。
+   always @(posedge clock) begin
+     if (reset) begin
+-      present_state  <= PRESENT_IDLE;
+-      front_valid    <= 1'b0;
+-      next_pending   <= 1'b0;
+-      copy_word_addr <= 19'b0;
++      present_pending <= 1'b0;
++      front_valid     <= 1'b0;
++      copy_word_addr  <= COPY_IDLE;
++    end else if (frame_end) begin
++      present_pending <= 1'b0;
++      copy_word_addr  <= copy_requested ? 19'b0 : COPY_IDLE;
++      if (copy_requested) front_valid <= 1'b1;
+     end else begin
+-      case (present_state)
+-        PRESENT_IDLE: begin
+-          next_pending <= 1'b0;
+-          if (sync_write && sync_write_nonzero) begin
+-            copy_word_addr <= 19'b0;
+-            if (frame_end) begin
+-              present_state <= PRESENT_ACTIVE;
+-              front_valid   <= 1'b1;
+-            end else begin
+-              present_state <= PRESENT_PENDING;
+-            end
+-          end
+-        end
+-
+-        PRESENT_PENDING: begin
+-          if (sync_write && !sync_write_nonzero) begin
+-            present_state <= PRESENT_IDLE;
+-          end else if (frame_end) begin
+-            present_state  <= PRESENT_ACTIVE;
+-            front_valid    <= 1'b1;
+-            copy_word_addr <= 19'b0;
+-          end
+-        end
+-
+-        PRESENT_ACTIVE: begin
+-          if (copy_word_addr < VISIBLE_WORDS) begin
+-            frontbuffer[copy_word_addr] <= framebuffer[copy_word_addr];
+-            copy_word_addr <= copy_word_addr + 1'b1;
+-          end
+-
+-          if (frame_end) begin
+-            if ((sync_write && sync_write_nonzero) ||
+-                (!sync_write && next_pending)) begin
+-              present_state <= PRESENT_ACTIVE;
+-            end else begin
+-              present_state <= PRESENT_IDLE;
+-            end
+-            next_pending   <= 1'b0;
+-            copy_word_addr <= 19'b0;
+-          end else if (sync_write) begin
+-            next_pending <= sync_write_nonzero;
+-          end
+-        end
+-
+-        default: begin
+-          present_state  <= PRESENT_IDLE;
+-          front_valid    <= 1'b0;
+-          next_pending   <= 1'b0;
+-          copy_word_addr <= 19'b0;
+-        end
+-      endcase
++      if (sync_write) present_pending <= sync_write_nonzero;
++
++      // 复制结束后停在 VISIBLE_WORDS，忙状态持续到帧结束。
++      if (copy_word_addr < VISIBLE_WORDS) begin
++        frontbuffer[copy_word_addr] <= framebuffer[copy_word_addr];
++        copy_word_addr <= copy_word_addr + 1'b1;
++      end
+     end
+   end
+ 
+-- 
+2.43.0
+

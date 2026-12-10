@@ -1,0 +1,220 @@
+From 038c42bace3cd1fa4529ed561d0052a74d04a01c Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Sun, 5 Oct 2025 07:23:18 +0800
+Subject: [PATCH 3/4] =?UTF-8?q?=E9=80=82=E9=85=8D=20AM=20BSP=20=E6=9E=84?=
+ =?UTF-8?q?=E5=BB=BA?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ bsp/abstract-machine/Makefile             | 14 ++++---
+ bsp/abstract-machine/extra-native.ld      | 45 +++++++++++++++++++++++
+ bsp/abstract-machine/extra.ld             |  7 +++-
+ bsp/abstract-machine/integrate-am-apps.py | 29 +++++----------
+ bsp/abstract-machine/src/init.c           |  5 +++
+ 5 files changed, 74 insertions(+), 26 deletions(-)
+ create mode 100644 bsp/abstract-machine/extra-native.ld
+
+diff --git a/bsp/abstract-machine/Makefile b/bsp/abstract-machine/Makefile
+index 8d70f310b4666ddcbb801219d5beedcb749d10e3..03051b55035cc6f38f7142405c00c80463019c32 100644
+--- a/bsp/abstract-machine/Makefile
++++ b/bsp/abstract-machine/Makefile
+@@ -1,5 +1,9 @@
+-ARCH ?= native
+-AM_APPS_MK = build/${ARCH}/am-apps.mk
++export AM_HOME ?= $(abspath ../../../abstract-machine)
++include $(AM_HOME)/scripts/arch.mk
++ISA ?= riscv32e
++PLATFORM ?= soc
++CROSS_COMPILE ?= riscv64-linux-gnu-
++AM_APPS_MK = build/$(ISA)-$(PLATFORM)/am-apps.mk
+ FILE_MK = files.mk
+ FILE_TMP = .tmp.$(FILE_MK)
+ RTCONFIG_H = rtconfig.h
+@@ -8,7 +12,7 @@ NAME = rtthread
+ SRCS = $(shell find src -name "*.c")
+ CFLAGS += -DHAVE_CCONFIG_H -D__RTTHREAD__
+ CFLAGS += -Wno-nonnull-compare
+-LDFLAGS += -T extra.ld
++EXTRA_LDSCRIPTS += $(if $(filter native,$(PLATFORM)),extra-native.ld,extra.ld)
+ -include $(FILE_MK)
+ -include $(AM_APPS_MK)
+ include $(AM_HOME)/Makefile
+@@ -32,9 +36,9 @@ menuconfig:
+ 
+ ifneq ($(MAKECMDGOALS),clean)
+ update: $(AM_APPS_MK)
+-$(AM_APPS_MK): integrate-am-apps.py
++$(AM_APPS_MK): integrate-am-apps.py $(wildcard $(AM_HOME)/../fceux-am/nes/rom/*.nes)
+ 	mkdir -p $(@D)
+-	python3 $^ ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE)
++	ISA=$(ISA) PLATFORM=$(PLATFORM) CROSS_COMPILE=$(CROSS_COMPILE) python3 $<
+ endif
+ 
+ .PHONY: init menuconfig update
+diff --git a/bsp/abstract-machine/extra-native.ld b/bsp/abstract-machine/extra-native.ld
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cdc65670e4e057cd4b4024cc42753057740221f
+--- /dev/null
++++ b/bsp/abstract-machine/extra-native.ld
+@@ -0,0 +1,45 @@
++SECTIONS {
++  .data.extra : {
++    /* section information for finsh shell */
++    __fsymtab_start = .;
++    KEEP(*(FSymTab))
++    __fsymtab_end = .;
++    . = ALIGN(8);
++    __vsymtab_start = .;
++    KEEP(*(VSymTab))
++    __vsymtab_end = .;
++    . = ALIGN(8);
++
++    /* section information for initial. */
++    . = ALIGN(8);
++    __rt_init_start = .;
++    KEEP(*(SORT(.rti_fn*)))
++    __rt_init_end = .;
++    . = ALIGN(8);
++
++    __rt_utest_tc_tab_start = .;
++    KEEP(*(UtestTcTab))
++    __rt_utest_tc_tab_end = .;
++
++    . = ALIGN(8);
++    __am_apps_data_start = .;
++    *(__am_apps.data*)
++    *(__am_apps.sdata*)
++    __am_apps_data_end = .;
++    . = ALIGN(8);
++  }
++}
++INSERT BEFORE .data;
++
++SECTIONS {
++  .bss.extra : {
++    . = ALIGN(8);
++    __am_apps_bss_start = .;
++    *(__am_apps.bss*)
++    *(__am_apps.sbss*)
++    *(__am_apps.scommon*)
++    __am_apps_bss_end = .;
++    . = ALIGN(8);
++  }
++}
++INSERT BEFORE .bss;
+diff --git a/bsp/abstract-machine/extra.ld b/bsp/abstract-machine/extra.ld
+index 5cdc65670e4e057cd4b4024cc42753057740221f..7a9c6dfb047fc4151e6e3f944053539a4b20c43d 100644
+--- a/bsp/abstract-machine/extra.ld
++++ b/bsp/abstract-machine/extra.ld
+@@ -27,7 +27,10 @@ SECTIONS {
+     *(__am_apps.sdata*)
+     __am_apps_data_end = .;
+     . = ALIGN(8);
+-  }
++  } > REGION_DATA AT> REGION_DATA_LOAD
++  _data_extra_start = ADDR(.data.extra);
++  _data_extra_end = ADDR(.data.extra) + SIZEOF(.data.extra);
++  _data_extra_load = LOADADDR(.data.extra);
+ }
+ INSERT BEFORE .data;
+ 
+@@ -40,6 +43,6 @@ SECTIONS {
+     *(__am_apps.scommon*)
+     __am_apps_bss_end = .;
+     . = ALIGN(8);
+-  }
++  } > REGION_DATA
+ }
+ INSERT BEFORE .bss;
+diff --git a/bsp/abstract-machine/integrate-am-apps.py b/bsp/abstract-machine/integrate-am-apps.py
+index 8968df387054aaac960d0981eac8321aa8e78036..824acc05b0199df1edff931f7f220adb593667a7 100644
+--- a/bsp/abstract-machine/integrate-am-apps.py
++++ b/bsp/abstract-machine/integrate-am-apps.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ 
+-import sys, os, shutil, subprocess
++import os, shutil, subprocess
+ from pathlib import Path
+ 
+ # global settings
+@@ -14,20 +14,11 @@ app_dir_list = [
+   AM_KERNELS_HOME / ".." / "fceux-am",
+ ]
+ 
+-if len(sys.argv) != 3:
+-    print("Usage: python3 integrate-am-apps.py ARCH=[AM arch] CROSS_COMPILE=[prefix]")
+-    exit(-1)
+-if not sys.argv[1].startswith("ARCH="):
+-    print("Bad ARCH argument")
+-    exit(-1)
+-ARCH = sys.argv[1][5:]
+-if not sys.argv[2].startswith("CROSS_COMPILE="):
+-    print("Bad CROSS_COMPILE argument")
+-    exit(-1)
+-CROSS_COMPILE = sys.argv[2][14:]
++BUILD_KEY = f"{os.environ['ISA']}-{os.environ['PLATFORM']}"
++CROSS_COMPILE = os.environ["CROSS_COMPILE"]
+ 
+ Path("build").mkdir(exist_ok=True)
+-am_app_mk_fp = open(f"build/{ARCH}/am-apps.mk", "w")
++am_app_mk_fp = open(f"build/{BUILD_KEY}/am-apps.mk", "w")
+ am_app_c_fp  = open("build/am-apps.c" , "w")
+ lib_sym = [
+   "memset", "memcpy", "memmove", "memcmp",
+@@ -38,9 +29,9 @@ lib_sym = [
+ am_init_sym = [ "trm_init", "ioe_init", "cte_init", "vme_init", "mpe_init" ]
+ 
+ def read_lib_symbols(lib):
+-    libfile = AM_HOME / lib / "build" / f"{lib}-{ARCH}.a"
++    libfile = AM_HOME / lib / "build" / f"{lib}-{BUILD_KEY}.a"
+     if (not libfile.exists()):
+-        os.system("make -j ARCH=" + ARCH + " -C " + str(AM_HOME / lib))
++        os.system(f"make -j -C {AM_HOME / lib}")
+     cmd = f"{CROSS_COMPILE}nm -g --defined-only --format=just-symbols {str(libfile)}"
+     res = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+     global lib_sym
+@@ -48,10 +39,10 @@ def read_lib_symbols(lib):
+ 
+ def integrate(app_dir):
+     app_name = app_dir.name.replace("-", "_")
+-    os.system(f"make -j ARCH={ARCH} -C {str(app_dir)}")
+-    dst = Path("build") / ARCH / "am-apps" / app_name
++    os.system(f"make -j -C {app_dir}")
++    dst = Path("build") / BUILD_KEY / "am-apps" / app_name
+     dst.mkdir(parents=True, exist_ok=True)
+-    shutil.copytree(app_dir / "build" / ARCH / "", dst, dirs_exist_ok=True)
++    shutil.copytree(app_dir / "build" / BUILD_KEY / "", dst, dirs_exist_ok=True)
+     objs = dst.rglob("*.o")
+     redefine_sym_file = "redefine_sym.txt"
+     redefine_sym_fp = open(redefine_sym_file, "w")
+@@ -67,7 +58,7 @@ def integrate(app_dir):
+         os.system(f"{CROSS_COMPILE}objcopy --prefix-symbols=__am_{app_name}_ --set-section-flags .text*=readonly,noload --set-section-flags .*rodata*=readonly,noload {str(obj)}")
+         os.system(f"{CROSS_COMPILE}objcopy --redefine-syms=redefine_sym.txt --prefix-alloc-sections=__am_apps {str(obj)}")
+         os.system(f"{CROSS_COMPILE}objcopy --set-section-flags .text*=readonly,code,alloc --set-section-flags .*rodata*=readonly,data,alloc {str(obj)}")
+-        am_app_mk_fp.write("SRCS += " + str(obj.relative_to("build/" + ARCH)) + "\n")
++        am_app_mk_fp.write("SRCS += " + str(obj.relative_to("build/" + BUILD_KEY)) + "\n")
+     os.remove(redefine_sym_file)
+     am_app_c_fp.write(f"""extern int __am_{app_name}_main(const char *);
+ static void am_{app_name}(int argc, char *argv[]) {{
+diff --git a/bsp/abstract-machine/src/init.c b/bsp/abstract-machine/src/init.c
+index 93e2711546914eeffb82cdcdc78054a5e29f4205..ce5b13804d39895652a44f40fee15d298ce31315 100644
+--- a/bsp/abstract-machine/src/init.c
++++ b/bsp/abstract-machine/src/init.c
+@@ -53,6 +53,11 @@ void rt_hw_board_init() {
+ }
+ 
+ int main() {
++#ifdef __PLATFORM_SOC__
++  extern char _data_extra_load[], _data_extra_start[], _data_extra_end[];
++  memcpy(_data_extra_start, _data_extra_load, _data_extra_end - _data_extra_start);
++#endif
++
+   ioe_init();
+ #ifdef __ISA_NATIVE__
+   // trigger the real initialization of IOE to
+-- 
+2.43.0
+

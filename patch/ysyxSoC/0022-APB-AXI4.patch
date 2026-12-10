@@ -1,0 +1,563 @@
+From e4562287ef3e8bc4fd6fbbca896a061ec5c2811c Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Wed, 9 Dec 2026 11:02:16 +0800
+Subject: [PATCH 22/23] =?UTF-8?q?=E7=BB=9F=E4=B8=80=20APB=20=E4=B8=8E=20AX?=
+ =?UTF-8?q?I4=20=E5=BB=B6=E8=BF=9F=E8=AE=A1=E6=97=B6?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/amba_delayer_timebase.v |  33 +++++
+ perip/amba/apb_delayer.v           | 125 ++++++++++---------
+ perip/amba/axi4_delayer.sv         | 187 +++++++++++++----------------
+ 3 files changed, 183 insertions(+), 162 deletions(-)
+ create mode 100644 perip/amba/amba_delayer_timebase.v
+
+diff --git a/perip/amba/amba_delayer_timebase.v b/perip/amba/amba_delayer_timebase.v
+new file mode 100644
+index 0000000000000000000000000000000000000000..c501cd99e933005b58aee2f82bb3a3a316753c82
+--- /dev/null
++++ b/perip/amba/amba_delayer_timebase.v
+@@ -0,0 +1,33 @@
++module amba_delayer_timebase #(
++    parameter RATE_WIDTH = 16,
++    parameter TIME_CNT_WIDTH = 32,
++    parameter [RATE_WIDTH-1:0] RATE_Q = 256,
++    parameter [RATE_WIDTH-1:0] Q_ONE = 256
++) (
++    input                           clock,
++    input                           reset,
++    output reg [TIME_CNT_WIDTH-1:0] cpu_cycle,
++    output     [TIME_CNT_WIDTH-1:0] mem_cycle,
++    output                          mem_tick
++);
++  localparam [RATE_WIDTH-1:0] PHASE_LIMIT = (RATE_Q > Q_ONE) ? (RATE_Q - Q_ONE) : 0;
++
++  reg [RATE_WIDTH-1:0] phase_q;
++  reg [TIME_CNT_WIDTH-1:0] mem_cycle_q;
++
++  assign mem_tick = phase_q >= PHASE_LIMIT;
++  // 时间戳包含将在当前 CPU 上升沿发生的设备时钟脉冲。
++  assign mem_cycle = mem_cycle_q + {{(TIME_CNT_WIDTH-1){1'b0}}, mem_tick};
++
++  always @(posedge clock) begin
++    if (reset) begin
++      cpu_cycle   <= 0;
++      mem_cycle_q <= 0;
++      phase_q     <= 0;
++    end else begin
++      cpu_cycle   <= cpu_cycle + 1'b1;
++      mem_cycle_q <= mem_cycle;
++      phase_q     <= mem_tick ? (phase_q - PHASE_LIMIT) : (phase_q + Q_ONE);
++    end
++  end
++endmodule
+diff --git a/perip/amba/apb_delayer.v b/perip/amba/apb_delayer.v
+index a1b1939a6a0f332af8c5e88cf44a3ae9e847058c..92257708e409519449c812af0b5f65a822be53f4 100644
+--- a/perip/amba/apb_delayer.v
++++ b/perip/amba/apb_delayer.v
+@@ -1,5 +1,5 @@
+ module apb_delayer #(
+-    parameter real CLK_RATE = 5.37247,
++    parameter real CLK_RATE = 1.0,
+     parameter [31:0] ACCURACY = 1 << 10
+ ) (
+     input         clock,
+@@ -27,69 +27,76 @@ module apb_delayer #(
+     input         out_pslverr
+ );
+ 
+-  localparam [31:0] STEP = $rtoi(CLK_RATE * ACCURACY + 0.5);
+-  localparam [31:0] ACCURACY_STRB = ~(ACCURACY - 1);
+-  localparam [1:0] IDLE = 2'd0, ACCESS = 2'd1, DELAY = 2'd2, RESP = 2'd3;
++  assign out_paddr  = in_paddr;
++  assign out_pprot  = in_pprot;
++  assign out_pwrite = in_pwrite;
++  assign out_pwdata = in_pwdata;
++  assign out_pstrb  = in_pstrb;
+ 
+-  reg [31:0] delay_cnt_q;
+-  reg [31:0] delay_cnt_d;
+-  reg [ 1:0] state_q;
+-  reg [ 1:0] state_d;
++  generate
++    if (CLK_RATE == 1.0) begin : bypass
++      assign out_psel    = in_psel;
++      assign out_penable = in_penable;
++      assign in_pready   = out_pready;
++      assign in_prdata   = out_prdata;
++      assign in_pslverr  = out_pslverr;
++    end else begin : delayed
++      localparam [31:0] RATE_Q = $rtoi(CLK_RATE * ACCURACY + 0.5);
++      localparam [1:0] IDLE = 2'd0, ACCESS = 2'd1, DELAY = 2'd2, RESP = 2'd3;
+ 
+-  reg [31:0] apb_rdata;
+-  reg        apb_slverr;
++      wire [31:0] cpu_cycle, mem_cycle;
++      wire        mem_tick;
++      wire        setup = in_psel && !in_penable;
+ 
+-  always @(posedge clock) begin
+-    if (reset) state_q <= IDLE;
+-    else state_q <= state_d;
+-  end
+-  always @(*) begin
+-    state_d = state_q;
+-    case (state_q)
+-      IDLE: if (in_psel && !in_penable) state_d = ACCESS;
+-      ACCESS: if (out_pready) state_d = DELAY;
+-      DELAY: if ((delay_cnt_q & ACCURACY_STRB) == ACCURACY) state_d = RESP;
+-      RESP: state_d = IDLE;
+-      default: state_d = IDLE;
+-    endcase
+-  end
++      reg [ 1:0] state_q;
++      reg [31:0] start_cpu_cycle_q, start_mem_cycle_q;
++      reg [31:0] deadline_q;
++      reg [31:0] prdata_q;
++      reg        pslverr_q;
+ 
+-  // 用定点计数模拟慢设备时钟，计入下游等待时间。
+-  always @(posedge clock) begin
+-    if (reset) delay_cnt_q <= 32'b0;
+-    else delay_cnt_q <= delay_cnt_d;
+-  end
+-  always @(*) begin
+-    delay_cnt_d = delay_cnt_q;
+-    case (state_q)
+-      IDLE: if (in_psel) delay_cnt_d = delay_cnt_q + STEP - ACCURACY;
+-      ACCESS:
+-      if (!out_pready) delay_cnt_d = delay_cnt_q + STEP - ACCURACY;
+-      else delay_cnt_d = delay_cnt_q - ACCURACY;
+-      DELAY: delay_cnt_d = delay_cnt_q - ACCURACY;
+-      RESP: delay_cnt_d = 32'b0;
+-      default: delay_cnt_d = 32'b0;
+-    endcase
+-  end
++      wire [31:0] deadline = start_mem_cycle_q + (cpu_cycle - start_cpu_cycle_q);
+ 
+-  // 延迟期间保留下游握手时的响应。
+-  always @(posedge clock) begin
+-    if (state_q == ACCESS && out_pready) begin
+-      apb_rdata  <= out_prdata;
+-      apb_slverr <= out_pslverr;
+-    end
+-  end
+-
+-  assign out_paddr   = in_paddr;
+-  assign out_psel    = (state_q == IDLE && in_psel) || (state_q == ACCESS);
+-  assign out_penable = (state_q == ACCESS);
+-  assign out_pprot   = in_pprot;
+-  assign out_pwrite  = in_pwrite;
+-  assign out_pwdata  = in_pwdata;
+-  assign out_pstrb   = in_pstrb;
++      amba_delayer_timebase #(
++          .RATE_WIDTH(32),
++          .RATE_Q(RATE_Q),
++          .Q_ONE(ACCURACY)
++      ) timebase (
++          .clock(clock),
++          .reset(reset),
++          .cpu_cycle(cpu_cycle),
++          .mem_cycle(mem_cycle),
++          .mem_tick(mem_tick)
++      );
+ 
+-  assign in_pready   = (state_q == RESP);
+-  assign in_prdata   = apb_rdata;
+-  assign in_pslverr  = apb_slverr;
++      always @(posedge clock) begin
++        if (reset) begin
++          state_q <= IDLE;
++        end else begin
++          case (state_q)
++            IDLE: if (setup) begin
++              start_cpu_cycle_q <= cpu_cycle;
++              start_mem_cycle_q <= mem_cycle;
++              state_q           <= ACCESS;
++            end
++            ACCESS: if (out_pready) begin
++              // 下游只握手一次，保留响应直到虚拟时钟到期。
++              prdata_q   <= out_prdata;
++              pslverr_q  <= out_pslverr;
++              deadline_q <= deadline;
++              state_q    <= (mem_cycle == deadline) ? RESP : DELAY;
++            end
++            DELAY: if (mem_tick && (mem_cycle == deadline_q)) state_q <= RESP;
++            RESP: state_q <= IDLE;
++            default: state_q <= IDLE;
++          endcase
++        end
++      end
+ 
++      assign out_psel    = ((state_q == IDLE) && setup) || (state_q == ACCESS);
++      assign out_penable = (state_q == ACCESS);
++      assign in_pready   = (state_q == RESP);
++      assign in_prdata   = prdata_q;
++      assign in_pslverr  = pslverr_q;
++    end
++  endgenerate
+ endmodule
+diff --git a/perip/amba/axi4_delayer.sv b/perip/amba/axi4_delayer.sv
+index f0b546c722a74e5258da713413e65783610cf2cb..51de97f77905bfe918bd519f7be280be8366e5ed 100644
+--- a/perip/amba/axi4_delayer.sv
++++ b/perip/amba/axi4_delayer.sv
+@@ -1,5 +1,5 @@
+ module axi4_delayer #(
+-    parameter real CLK_RATE_REAL = 8.5,
++    parameter real CLK_RATE_REAL = 1.0,
+     parameter int unsigned R_TXN_DEPTH = 8,
+     parameter int unsigned R_FIFO_DEPTH = 16,
+     parameter int unsigned W_TXN_DEPTH = 8,
+@@ -66,21 +66,68 @@ module axi4_delayer #(
+     input  logic [ 3:0] out_bid,
+     input  logic [ 1:0] out_bresp
+ );
+-  axi4_read_delayer #(
+-      .R_TXN_DEPTH  (R_TXN_DEPTH),
+-      .R_FIFO_DEPTH (R_FIFO_DEPTH),
+-      .CLK_RATE_REAL(CLK_RATE_REAL)
+-  ) read_delayer (
+-      .*
+-  );
+-
+-  axi4_write_delayer #(
+-      .W_TXN_DEPTH  (W_TXN_DEPTH),
+-      .W_FIFO_DEPTH (W_FIFO_DEPTH),
+-      .CLK_RATE_REAL(CLK_RATE_REAL)
+-  ) write_delayer (
+-      .*
+-  );
++  if (CLK_RATE_REAL == 1.0) begin : bypass
++    assign out_arvalid = in_arvalid;
++    assign out_arid    = in_arid;
++    assign out_araddr  = in_araddr;
++    assign out_arlen   = in_arlen;
++    assign out_arsize  = in_arsize;
++    assign out_arburst = in_arburst;
++    assign in_arready  = out_arready;
++
++    assign in_rvalid   = out_rvalid;
++    assign in_rid      = out_rid;
++    assign in_rdata    = out_rdata;
++    assign in_rresp    = out_rresp;
++    assign in_rlast    = out_rlast;
++    assign out_rready  = in_rready;
++
++    assign out_awvalid = in_awvalid;
++    assign out_awid    = in_awid;
++    assign out_awaddr  = in_awaddr;
++    assign out_awlen   = in_awlen;
++    assign out_awsize  = in_awsize;
++    assign out_awburst = in_awburst;
++    assign in_awready  = out_awready;
++
++    assign out_wvalid  = in_wvalid;
++    assign out_wdata   = in_wdata;
++    assign out_wstrb   = in_wstrb;
++    assign out_wlast   = in_wlast;
++    assign in_wready   = out_wready;
++
++    assign in_bvalid   = out_bvalid;
++    assign in_bid      = out_bid;
++    assign in_bresp    = out_bresp;
++    assign out_bready  = in_bready;
++  end else begin : delayed
++    localparam logic [15:0] Q_ONE = 16'd256;
++    localparam logic [15:0] RATE_Q = 16'($rtoi(CLK_RATE_REAL * Q_ONE + 0.5));
++
++    logic [31:0] cpu_cycle, mem_cycle;
++    logic        mem_tick;
++
++    amba_delayer_timebase #(
++        .RATE_Q(RATE_Q),
++        .Q_ONE(Q_ONE)
++    ) timebase (
++        .*
++    );
++
++    axi4_read_delayer #(
++        .R_TXN_DEPTH (R_TXN_DEPTH),
++        .R_FIFO_DEPTH(R_FIFO_DEPTH)
++    ) read_delayer (
++        .*
++    );
++
++    axi4_write_delayer #(
++        .W_TXN_DEPTH (W_TXN_DEPTH),
++        .W_FIFO_DEPTH(W_FIFO_DEPTH)
++    ) write_delayer (
++        .*
++    );
++  end
+ endmodule
+ 
+ module axi4_read_delayer #(
+@@ -91,13 +138,13 @@ module axi4_read_delayer #(
+     parameter int unsigned R_TXN_DEPTH        = 8,
+     parameter int unsigned R_FIFO_DEPTH       = 16,
+     parameter int unsigned MAX_BURST_BEATS    = 8,
+-    parameter real         CLK_RATE_REAL      = 3.1415926,
+-    parameter int unsigned CLK_RATE_INT_BITS  = 8,
+-    parameter int unsigned CLK_RATE_FRAC_BITS = 8,
+     parameter int unsigned TIME_CNT_WIDTH     = 32
+ ) (
+     input logic clock,
+     input logic reset,
++    input logic [TIME_CNT_WIDTH-1:0] cpu_cycle,
++    input logic [TIME_CNT_WIDTH-1:0] mem_cycle,
++    input logic mem_tick,
+ 
+     output logic                       in_arready,
+     input  logic                       in_arvalid,
+@@ -134,8 +181,6 @@ module axi4_read_delayer #(
+   localparam int unsigned R_FIFO_IDX_W = (R_FIFO_DEPTH <= 1) ? 1 : $clog2(R_FIFO_DEPTH);
+   localparam int unsigned R_FIFO_CNT_W = (R_FIFO_DEPTH <= 1) ? 1 : $clog2(R_FIFO_DEPTH + 1);
+   localparam int unsigned R_BURST_CNT_W = (MAX_BURST_BEATS <= 1) ? 1 : $clog2(MAX_BURST_BEATS + 1);
+-  localparam int unsigned CLK_RATE_Q_WIDTH = CLK_RATE_INT_BITS + CLK_RATE_FRAC_BITS;
+-  localparam longint unsigned CLK_RATE_SCALE = (64'd1 << CLK_RATE_FRAC_BITS);
+ 
+   typedef logic [IN_AXI_ID_WIDTH-1:0] in_axi_id_t;
+   typedef logic [OUT_AXI_ID_WIDTH-1:0] out_axi_id_t;
+@@ -144,11 +189,6 @@ module axi4_read_delayer #(
+   typedef logic [R_FIFO_CNT_W-1:0] r_fifo_cnt_t;
+   typedef logic [R_BURST_CNT_W-1:0] r_burst_cnt_t;
+   typedef logic [TIME_CNT_WIDTH-1:0] time_cnt_t;
+-  typedef logic [CLK_RATE_Q_WIDTH-1:0] clk_rate_q_t;
+-
+-  localparam clk_rate_q_t Q_ONE = clk_rate_q_t'(CLK_RATE_SCALE);
+-  localparam clk_rate_q_t CLK_RATE_Q = clk_rate_q_t'($rtoi(CLK_RATE_REAL * CLK_RATE_SCALE + 0.5));
+-  localparam clk_rate_q_t MEM_PHASE_LIMIT = (CLK_RATE_Q > Q_ONE) ? (CLK_RATE_Q - Q_ONE) : '0;
+ 
+   typedef enum logic [1:0] {
+     TXN_IDLE,
+@@ -186,10 +226,6 @@ module axi4_read_delayer #(
+   end
+ `endif
+ 
+-  time_cnt_t out_clk_cnt, mem_clk_cnt, mem_clk_now;
+-  clk_rate_q_t mem_phase, mem_phase_next;
+-  logic mem_clk_edge;
+-
+   r_txn_entry_t r_txn[R_TXN_DEPTH];
+   r_fifo_entry_t r_fifo[R_FIFO_DEPTH];
+   r_fifo_idx_t r_fifo_wptr, r_fifo_rptr;
+@@ -213,7 +249,7 @@ module axi4_read_delayer #(
+   in_axi_id_t r_match_original_id;
+   time_cnt_t r_match_start_cpu, r_match_start_mem;
+   logic out_r_fire;
+-  time_cnt_t r_raw_latency, r_target_mem_cnt;
++  time_cnt_t r_target_mem_cnt;
+   logic in_r_fire;
+ 
+   // AR 分配
+@@ -259,7 +295,7 @@ module axi4_read_delayer #(
+     end
+   end
+ 
+-  assign in_arready = mem_clk_edge && !ar_hold_valid && txn_alloc_found &&
++  assign in_arready = mem_tick && !ar_hold_valid && txn_alloc_found &&
+                       !same_id_busy && ar_space_enough;
+   assign ar_alloc_fire = in_arvalid && in_arready;
+   assign out_arvalid = ar_hold_valid || ar_alloc_fire;
+@@ -281,8 +317,8 @@ module axi4_read_delayer #(
+           TXN_IDLE: begin
+             if (ar_alloc_fire && (txn_alloc_idx == r_txn_idx_t'(i))) begin
+               r_txn[i].original_id <= in_arid;
+-              r_txn[i].start_cpu_cnt <= out_clk_cnt;
+-              r_txn[i].start_mem_cnt <= mem_clk_now;
++              r_txn[i].start_cpu_cnt <= cpu_cycle;
++              r_txn[i].start_mem_cnt <= mem_cycle;
+               r_txn[i].state <= (out_ar_fire && (out_arid == out_axi_id_t'(i))) ? TXN_INFLIGHT : TXN_ISSUE;
+             end
+           end
+@@ -357,8 +393,7 @@ module axi4_read_delayer #(
+ 
+   assign out_rready = r_match;
+   assign out_r_fire = out_rvalid && out_rready;
+-  assign r_raw_latency = out_r_fire ? (out_clk_cnt - r_match_start_cpu) : '0;
+-  assign r_target_mem_cnt = out_r_fire ? (r_match_start_mem + r_raw_latency) : '0;
++  assign r_target_mem_cnt = out_r_fire ? (r_match_start_mem + (cpu_cycle - r_match_start_cpu)) : '0;
+ 
+   always_ff @(posedge clock) begin : r_fifo_update
+     for (int unsigned i = 0; i < R_FIFO_DEPTH; i++) begin
+@@ -373,12 +408,12 @@ module axi4_read_delayer #(
+               r_fifo[i].rresp <= out_rresp;
+               r_fifo[i].rlast <= out_rlast;
+               r_fifo[i].target_mem_cnt <= r_target_mem_cnt;
+-              r_fifo[i].state <= (mem_clk_now == r_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
++              r_fifo[i].state <= (mem_cycle == r_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
+             end
+           end
+ 
+           ENTRY_DELAY: begin
+-            if (mem_clk_edge && (mem_clk_now == r_fifo[i].target_mem_cnt))
++            if (mem_tick && (mem_cycle == r_fifo[i].target_mem_cnt))
+               r_fifo[i].state <= ENTRY_RESP;
+           end
+ 
+@@ -400,27 +435,6 @@ module axi4_read_delayer #(
+   assign in_rlast = r_fifo[r_fifo_rptr].rlast;
+   assign in_r_fire = in_rvalid && in_rready;
+ 
+-  // 定点相位累加模拟 MEM 时钟。
+-
+-  always_ff @(posedge clock) begin
+-    if (reset) out_clk_cnt <= '0;
+-    else out_clk_cnt <= out_clk_cnt + time_cnt_t'(1);
+-  end
+-
+-  assign mem_clk_edge = (MEM_PHASE_LIMIT == '0) ? 1'b1 : (mem_phase >= MEM_PHASE_LIMIT);
+-  assign mem_phase_next = mem_clk_edge ? (mem_phase - MEM_PHASE_LIMIT) : (mem_phase + Q_ONE);
+-  assign mem_clk_now = mem_clk_cnt + (mem_clk_edge ? time_cnt_t'(1) : time_cnt_t'(0));
+-
+-  always_ff @(posedge clock) begin
+-    if (reset) begin
+-      mem_phase   <= '0;
+-      mem_clk_cnt <= '0;
+-    end else begin
+-      mem_phase <= mem_phase_next;
+-      if (mem_clk_edge) mem_clk_cnt <= mem_clk_cnt + time_cnt_t'(1);
+-    end
+-  end
+-
+ `ifndef SYNTHESIS
+   always_ff @(posedge clock) begin
+     if (!reset) begin
+@@ -452,13 +466,13 @@ module axi4_write_delayer #(
+     parameter int unsigned OUT_AXI_ID_WIDTH   = 4,
+     parameter int unsigned W_TXN_DEPTH        = 8,
+     parameter int unsigned W_FIFO_DEPTH       = 16,
+-    parameter real         CLK_RATE_REAL      = 3.1415926,
+-    parameter int unsigned CLK_RATE_INT_BITS  = 8,
+-    parameter int unsigned CLK_RATE_FRAC_BITS = 8,
+     parameter int unsigned TIME_CNT_WIDTH     = 32
+ ) (
+     input  logic                        clock,
+     input  logic                        reset,
++    input  logic [TIME_CNT_WIDTH-1:0]   cpu_cycle,
++    input  logic [TIME_CNT_WIDTH-1:0]   mem_cycle,
++    input  logic                        mem_tick,
+     output logic                        in_awready,
+     input  logic                        in_awvalid,
+     input  logic [ IN_AXI_ID_WIDTH-1:0] in_awid,
+@@ -496,8 +510,6 @@ module axi4_write_delayer #(
+   localparam int unsigned W_TXN_IDX_W = (W_TXN_DEPTH <= 1) ? 1 : $clog2(W_TXN_DEPTH);
+   localparam int unsigned W_FIFO_IDX_W = (W_FIFO_DEPTH <= 1) ? 1 : $clog2(W_FIFO_DEPTH);
+   localparam int unsigned W_FIFO_CNT_W = (W_FIFO_DEPTH <= 1) ? 2 : $clog2(W_FIFO_DEPTH + 1);
+-  localparam int unsigned CLK_RATE_Q_WIDTH = CLK_RATE_INT_BITS + CLK_RATE_FRAC_BITS;
+-  localparam longint unsigned CLK_RATE_SCALE = (64'd1 << CLK_RATE_FRAC_BITS);
+ 
+   typedef logic [IN_AXI_ID_WIDTH-1:0] in_axi_id_t;
+   typedef logic [OUT_AXI_ID_WIDTH-1:0] out_axi_id_t;
+@@ -505,11 +517,6 @@ module axi4_write_delayer #(
+   typedef logic [W_FIFO_IDX_W-1:0] w_fifo_idx_t;
+   typedef logic [W_FIFO_CNT_W-1:0] w_fifo_cnt_t;
+   typedef logic [TIME_CNT_WIDTH-1:0] time_cnt_t;
+-  typedef logic [CLK_RATE_Q_WIDTH-1:0] clk_rate_q_t;
+-
+-  localparam clk_rate_q_t Q_ONE = clk_rate_q_t'(CLK_RATE_SCALE);
+-  localparam clk_rate_q_t CLK_RATE_Q = clk_rate_q_t'($rtoi(CLK_RATE_REAL * CLK_RATE_SCALE + 0.5));
+-  localparam clk_rate_q_t MEM_PHASE_LIMIT = (CLK_RATE_Q > Q_ONE) ? (CLK_RATE_Q - Q_ONE) : '0;
+ 
+   typedef enum logic [1:0] {
+     TXN_IDLE,
+@@ -547,10 +554,6 @@ module axi4_write_delayer #(
+   end
+ `endif
+ 
+-  time_cnt_t out_clk_cnt, mem_clk_cnt, mem_clk_now;
+-  clk_rate_q_t mem_phase, mem_phase_next;
+-  logic mem_clk_edge;
+-
+   w_txn_entry_t w_txn[W_TXN_DEPTH];
+   w_fifo_entry_t w_fifo[W_FIFO_DEPTH];
+   w_fifo_idx_t w_fifo_wptr, w_fifo_rptr;
+@@ -581,7 +584,7 @@ module axi4_write_delayer #(
+   w_txn_idx_t b_match_txn_idx;
+   in_axi_id_t b_match_original_id;
+   time_cnt_t b_match_start_cpu, b_match_start_mem;
+-  time_cnt_t b_raw_latency, b_target_mem_cnt;
++  time_cnt_t b_target_mem_cnt;
+ 
+   // AW/W 分配与配对
+ 
+@@ -602,9 +605,9 @@ module axi4_write_delayer #(
+   assign pair_available = pair_valid || (txn_alloc_found &&
+                                          (w_reserved_count < w_fifo_cnt_t'(W_FIFO_DEPTH)));
+   assign active_txn_idx = pair_valid ? pair_txn_idx : txn_alloc_idx;
+-  assign in_awready = !reset && mem_clk_edge && pair_available &&
++  assign in_awready = !reset && mem_tick && pair_available &&
+                       !aw_received && !aw_hold_valid && !same_id_busy;
+-  assign in_wready = !reset && mem_clk_edge && pair_available && !wlast_received && !w_hold_valid;
++  assign in_wready = !reset && mem_tick && pair_available && !wlast_received && !w_hold_valid;
+   assign in_aw_fire = in_awvalid && in_awready;
+   assign in_w_fire = in_wvalid && in_wready;
+   assign in_wlast_fire = in_w_fire && in_wlast;
+@@ -676,8 +679,8 @@ module axi4_write_delayer #(
+           w_txn[i].original_id <= in_awid;
+         end
+         if (pair_start_fire) begin
+-          w_txn[i].start_cpu_cnt <= out_clk_cnt;
+-          w_txn[i].start_mem_cnt <= mem_clk_now;
++          w_txn[i].start_cpu_cnt <= cpu_cycle;
++          w_txn[i].start_mem_cnt <= mem_cycle;
+         end
+       end else if (out_b_fire && (b_match_txn_idx == w_txn_idx_t'(i))) begin
+         w_txn[i].state <= TXN_IDLE;
+@@ -742,8 +745,7 @@ module axi4_write_delayer #(
+ 
+   assign out_bready = !reset && b_match;
+   assign out_b_fire = out_bvalid && out_bready;
+-  assign b_raw_latency = out_b_fire ? (out_clk_cnt - b_match_start_cpu) : '0;
+-  assign b_target_mem_cnt = out_b_fire ? (b_match_start_mem + b_raw_latency) : '0;
++  assign b_target_mem_cnt = out_b_fire ? (b_match_start_mem + (cpu_cycle - b_match_start_cpu)) : '0;
+ 
+   always_ff @(posedge clock) begin
+     if (reset) begin
+@@ -770,11 +772,11 @@ module axi4_write_delayer #(
+               w_fifo[i].original_id <= b_match_original_id;
+               w_fifo[i].bresp <= out_bresp;
+               w_fifo[i].target_mem_cnt <= b_target_mem_cnt;
+-              w_fifo[i].state <= (mem_clk_now == b_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
++              w_fifo[i].state <= (mem_cycle == b_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
+             end
+           end
+           ENTRY_DELAY: begin
+-            if (mem_clk_edge && (mem_clk_now == w_fifo[i].target_mem_cnt))
++            if (mem_tick && (mem_cycle == w_fifo[i].target_mem_cnt))
+               w_fifo[i].state <= ENTRY_RESP;
+           end
+           ENTRY_RESP: begin
+@@ -792,27 +794,6 @@ module axi4_write_delayer #(
+   assign in_bresp = w_fifo[w_fifo_rptr].bresp;
+   assign in_b_fire = in_bvalid && in_bready;
+ 
+-  // 定点相位累加模拟 MEM 时钟。
+-
+-  always_ff @(posedge clock) begin
+-    if (reset) out_clk_cnt <= '0;
+-    else out_clk_cnt <= out_clk_cnt + time_cnt_t'(1);
+-  end
+-
+-  assign mem_clk_edge = (MEM_PHASE_LIMIT == '0) ? 1'b1 : (mem_phase >= MEM_PHASE_LIMIT);
+-  assign mem_phase_next = mem_clk_edge ? (mem_phase - MEM_PHASE_LIMIT) : (mem_phase + Q_ONE);
+-  assign mem_clk_now = mem_clk_cnt + (mem_clk_edge ? time_cnt_t'(1) : time_cnt_t'(0));
+-
+-  always_ff @(posedge clock) begin
+-    if (reset) begin
+-      mem_phase   <= '0;
+-      mem_clk_cnt <= '0;
+-    end else begin
+-      mem_phase <= mem_phase_next;
+-      if (mem_clk_edge) mem_clk_cnt <= mem_clk_cnt + time_cnt_t'(1);
+-    end
+-  end
+-
+ `ifndef SYNTHESIS
+   always_ff @(posedge clock) begin
+     if (!reset) begin
+-- 
+2.43.0
+

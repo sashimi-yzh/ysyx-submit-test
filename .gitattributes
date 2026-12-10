@@ -1,0 +1,2 @@
+# Mailbox context and signature lines intentionally contain trailing spaces.
+patch/** -whitespace

@@ -1,0 +1,962 @@
+From 7a75538d221a73706efda18d8e6297afc5515ad2 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Sat, 5 Sep 2026 11:24:49 +0800
+Subject: [PATCH 17/23] =?UTF-8?q?=E5=AE=9E=E7=8E=B0=20AXI4=20=E5=86=99?=
+ =?UTF-8?q?=E9=80=9A=E9=81=93=E5=BB=B6=E8=BF=9F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/axi4_delayer.sv                   | 473 ++++++++++++++++---
+ perip/amba/tests/axi4_write_delayer_test.cpp | 353 ++++++++++++++
+ perip/amba/tests/run_write_delayer.sh        |  26 +
+ 3 files changed, 789 insertions(+), 63 deletions(-)
+ create mode 100644 perip/amba/tests/axi4_write_delayer_test.cpp
+ create mode 100644 perip/amba/tests/run_write_delayer.sh
+
+diff --git a/perip/amba/axi4_delayer.sv b/perip/amba/axi4_delayer.sv
+index 95a543c77b0ad64695e01a5f50902e071920b85c..f0b546c722a74e5258da713413e65783610cf2cb 100644
+--- a/perip/amba/axi4_delayer.sv
++++ b/perip/amba/axi4_delayer.sv
+@@ -1,6 +1,9 @@
+ module axi4_delayer #(
++    parameter real CLK_RATE_REAL = 8.5,
+     parameter int unsigned R_TXN_DEPTH = 8,
+-    parameter real CLK_RATE_REAL = 3.1415926
++    parameter int unsigned R_FIFO_DEPTH = 16,
++    parameter int unsigned W_TXN_DEPTH = 8,
++    parameter int unsigned W_FIFO_DEPTH = 16
+ ) (
+     input  logic        clock,
+     input  logic        reset,
+@@ -65,12 +68,19 @@ module axi4_delayer #(
+ );
+   axi4_read_delayer #(
+       .R_TXN_DEPTH  (R_TXN_DEPTH),
++      .R_FIFO_DEPTH (R_FIFO_DEPTH),
+       .CLK_RATE_REAL(CLK_RATE_REAL)
+   ) read_delayer (
+       .*
+   );
+ 
+-  axi4_write_delayer write_delayer (.*);
++  axi4_write_delayer #(
++      .W_TXN_DEPTH  (W_TXN_DEPTH),
++      .W_FIFO_DEPTH (W_FIFO_DEPTH),
++      .CLK_RATE_REAL(CLK_RATE_REAL)
++  ) write_delayer (
++      .*
++  );
+ endmodule
+ 
+ module axi4_read_delayer #(
+@@ -79,7 +89,7 @@ module axi4_read_delayer #(
+     parameter int unsigned IN_AXI_ID_WIDTH    = 4,
+     parameter int unsigned OUT_AXI_ID_WIDTH   = 4,
+     parameter int unsigned R_TXN_DEPTH        = 8,
+-    parameter int unsigned R_ROB_DEPTH        = 16,
++    parameter int unsigned R_FIFO_DEPTH       = 16,
+     parameter int unsigned MAX_BURST_BEATS    = 8,
+     parameter real         CLK_RATE_REAL      = 3.1415926,
+     parameter int unsigned CLK_RATE_INT_BITS  = 8,
+@@ -121,8 +131,8 @@ module axi4_read_delayer #(
+ );
+ 
+   localparam int unsigned R_TXN_IDX_W = (R_TXN_DEPTH <= 1) ? 1 : $clog2(R_TXN_DEPTH);
+-  localparam int unsigned R_FIFO_IDX_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH);
+-  localparam int unsigned R_FIFO_CNT_W = (R_ROB_DEPTH <= 1) ? 1 : $clog2(R_ROB_DEPTH + 1);
++  localparam int unsigned R_FIFO_IDX_W = (R_FIFO_DEPTH <= 1) ? 1 : $clog2(R_FIFO_DEPTH);
++  localparam int unsigned R_FIFO_CNT_W = (R_FIFO_DEPTH <= 1) ? 1 : $clog2(R_FIFO_DEPTH + 1);
+   localparam int unsigned R_BURST_CNT_W = (MAX_BURST_BEATS <= 1) ? 1 : $clog2(MAX_BURST_BEATS + 1);
+   localparam int unsigned CLK_RATE_Q_WIDTH = CLK_RATE_INT_BITS + CLK_RATE_FRAC_BITS;
+   localparam longint unsigned CLK_RATE_SCALE = (64'd1 << CLK_RATE_FRAC_BITS);
+@@ -171,8 +181,8 @@ module axi4_read_delayer #(
+ `ifndef SYNTHESIS
+   initial begin
+     if (OUT_AXI_ID_WIDTH < R_TXN_IDX_W) $fatal(1, "OUT_AXI_ID_WIDTH is too small for R_TXN_DEPTH");
+-    if (R_ROB_DEPTH < MAX_BURST_BEATS) $fatal(1, "R_ROB_DEPTH must be >= MAX_BURST_BEATS");
+-    if ((R_ROB_DEPTH & (R_ROB_DEPTH - 1)) != 0) $fatal(1, "R_ROB_DEPTH must be a power of two");
++    if (R_FIFO_DEPTH < MAX_BURST_BEATS) $fatal(1, "R_FIFO_DEPTH must be >= MAX_BURST_BEATS");
++    if ((R_FIFO_DEPTH & (R_FIFO_DEPTH - 1)) != 0) $fatal(1, "R_FIFO_DEPTH must be a power of two");
+   end
+ `endif
+ 
+@@ -181,7 +191,7 @@ module axi4_read_delayer #(
+   logic mem_clk_edge;
+ 
+   r_txn_entry_t r_txn[R_TXN_DEPTH];
+-  r_fifo_entry_t r_fifo[R_ROB_DEPTH];
++  r_fifo_entry_t r_fifo[R_FIFO_DEPTH];
+   r_fifo_idx_t r_fifo_wptr, r_fifo_rptr;
+   r_fifo_cnt_t r_reserved_count;
+ 
+@@ -227,7 +237,7 @@ module axi4_read_delayer #(
+ 
+   always_comb begin
+     ar_need_beats = r_burst_cnt_t'(in_arlen) + r_burst_cnt_t'(1);
+-    ar_space_enough = ((r_fifo_cnt_t'(R_ROB_DEPTH) - r_reserved_count) >=
++    ar_space_enough = ((r_fifo_cnt_t'(R_FIFO_DEPTH) - r_reserved_count) >=
+                        r_fifo_cnt_t'(ar_need_beats));
+   end
+ 
+@@ -351,7 +361,7 @@ module axi4_read_delayer #(
+   assign r_target_mem_cnt = out_r_fire ? (r_match_start_mem + r_raw_latency) : '0;
+ 
+   always_ff @(posedge clock) begin : r_fifo_update
+-    for (int unsigned i = 0; i < R_ROB_DEPTH; i++) begin
++    for (int unsigned i = 0; i < R_FIFO_DEPTH; i++) begin
+       if (reset) begin
+         r_fifo[i] <= '0;
+       end else begin
+@@ -427,7 +437,7 @@ module axi4_read_delayer #(
+           (r_txn[r_txn_idx_t'(out_rid)].state == TXN_INFLIGHT) &&
+           (r_fifo[r_fifo_wptr].state != ENTRY_IDLE))
+         $error("R FIFO overflow: write pointer %0d is not idle", r_fifo_wptr);
+-      if (r_reserved_count > r_fifo_cnt_t'(R_ROB_DEPTH))
++      if (r_reserved_count > r_fifo_cnt_t'(R_FIFO_DEPTH))
+         $error("R reserved beat count overflow: %0d", r_reserved_count);
+     end
+   end
+@@ -435,58 +445,395 @@ module axi4_read_delayer #(
+ 
+ endmodule
+ 
+-module axi4_write_delayer (
+-    input  logic        clock,
+-    input  logic        reset,
+-    output logic        in_awready,
+-    input  logic        in_awvalid,
+-    input  logic [ 3:0] in_awid,
+-    input  logic [31:0] in_awaddr,
+-    input  logic [ 7:0] in_awlen,
+-    input  logic [ 2:0] in_awsize,
+-    input  logic [ 1:0] in_awburst,
+-    output logic        in_wready,
+-    input  logic        in_wvalid,
+-    input  logic [31:0] in_wdata,
+-    input  logic [ 3:0] in_wstrb,
+-    input  logic        in_wlast,
+-    input  logic        in_bready,
+-    output logic        in_bvalid,
+-    output logic [ 3:0] in_bid,
+-    output logic [ 1:0] in_bresp,
+-    input  logic        out_awready,
+-    output logic        out_awvalid,
+-    output logic [ 3:0] out_awid,
+-    output logic [31:0] out_awaddr,
+-    output logic [ 7:0] out_awlen,
+-    output logic [ 2:0] out_awsize,
+-    output logic [ 1:0] out_awburst,
+-    input  logic        out_wready,
+-    output logic        out_wvalid,
+-    output logic [31:0] out_wdata,
+-    output logic [ 3:0] out_wstrb,
+-    output logic        out_wlast,
+-    output logic        out_bready,
+-    input  logic        out_bvalid,
+-    input  logic [ 3:0] out_bid,
+-    input  logic [ 1:0] out_bresp
++module axi4_write_delayer #(
++    parameter int unsigned AXI_ADDR_WIDTH     = 32,
++    parameter int unsigned AXI_DATA_WIDTH     = 32,
++    parameter int unsigned IN_AXI_ID_WIDTH    = 4,
++    parameter int unsigned OUT_AXI_ID_WIDTH   = 4,
++    parameter int unsigned W_TXN_DEPTH        = 8,
++    parameter int unsigned W_FIFO_DEPTH       = 16,
++    parameter real         CLK_RATE_REAL      = 3.1415926,
++    parameter int unsigned CLK_RATE_INT_BITS  = 8,
++    parameter int unsigned CLK_RATE_FRAC_BITS = 8,
++    parameter int unsigned TIME_CNT_WIDTH     = 32
++) (
++    input  logic                        clock,
++    input  logic                        reset,
++    output logic                        in_awready,
++    input  logic                        in_awvalid,
++    input  logic [ IN_AXI_ID_WIDTH-1:0] in_awid,
++    input  logic [  AXI_ADDR_WIDTH-1:0] in_awaddr,
++    input  logic [                 7:0] in_awlen,
++    input  logic [                 2:0] in_awsize,
++    input  logic [                 1:0] in_awburst,
++    output logic                        in_wready,
++    input  logic                        in_wvalid,
++    input  logic [  AXI_DATA_WIDTH-1:0] in_wdata,
++    input  logic [AXI_DATA_WIDTH/8-1:0] in_wstrb,
++    input  logic                        in_wlast,
++    input  logic                        in_bready,
++    output logic                        in_bvalid,
++    output logic [ IN_AXI_ID_WIDTH-1:0] in_bid,
++    output logic [                 1:0] in_bresp,
++    input  logic                        out_awready,
++    output logic                        out_awvalid,
++    output logic [OUT_AXI_ID_WIDTH-1:0] out_awid,
++    output logic [  AXI_ADDR_WIDTH-1:0] out_awaddr,
++    output logic [                 7:0] out_awlen,
++    output logic [                 2:0] out_awsize,
++    output logic [                 1:0] out_awburst,
++    input  logic                        out_wready,
++    output logic                        out_wvalid,
++    output logic [  AXI_DATA_WIDTH-1:0] out_wdata,
++    output logic [AXI_DATA_WIDTH/8-1:0] out_wstrb,
++    output logic                        out_wlast,
++    output logic                        out_bready,
++    input  logic                        out_bvalid,
++    input  logic [OUT_AXI_ID_WIDTH-1:0] out_bid,
++    input  logic [                 1:0] out_bresp
+ );
+-  // 写延迟逻辑尚未实现，当前保持直通。
+-  assign in_awready = out_awready;
+-  assign out_awvalid = in_awvalid;
+-  assign out_awid = in_awid;
+-  assign out_awaddr = in_awaddr;
+-  assign out_awlen = in_awlen;
+-  assign out_awsize = in_awsize;
+-  assign out_awburst = in_awburst;
+-  assign in_wready = out_wready;
+-  assign out_wvalid = in_wvalid;
+-  assign out_wdata = in_wdata;
+-  assign out_wstrb = in_wstrb;
+-  assign out_wlast = in_wlast;
+-  assign out_bready = in_bready;
+-  assign in_bvalid = out_bvalid;
+-  assign in_bid = out_bid;
+-  assign in_bresp = out_bresp;
++
++  localparam int unsigned W_TXN_IDX_W = (W_TXN_DEPTH <= 1) ? 1 : $clog2(W_TXN_DEPTH);
++  localparam int unsigned W_FIFO_IDX_W = (W_FIFO_DEPTH <= 1) ? 1 : $clog2(W_FIFO_DEPTH);
++  localparam int unsigned W_FIFO_CNT_W = (W_FIFO_DEPTH <= 1) ? 2 : $clog2(W_FIFO_DEPTH + 1);
++  localparam int unsigned CLK_RATE_Q_WIDTH = CLK_RATE_INT_BITS + CLK_RATE_FRAC_BITS;
++  localparam longint unsigned CLK_RATE_SCALE = (64'd1 << CLK_RATE_FRAC_BITS);
++
++  typedef logic [IN_AXI_ID_WIDTH-1:0] in_axi_id_t;
++  typedef logic [OUT_AXI_ID_WIDTH-1:0] out_axi_id_t;
++  typedef logic [W_TXN_IDX_W-1:0] w_txn_idx_t;
++  typedef logic [W_FIFO_IDX_W-1:0] w_fifo_idx_t;
++  typedef logic [W_FIFO_CNT_W-1:0] w_fifo_cnt_t;
++  typedef logic [TIME_CNT_WIDTH-1:0] time_cnt_t;
++  typedef logic [CLK_RATE_Q_WIDTH-1:0] clk_rate_q_t;
++
++  localparam clk_rate_q_t Q_ONE = clk_rate_q_t'(CLK_RATE_SCALE);
++  localparam clk_rate_q_t CLK_RATE_Q = clk_rate_q_t'($rtoi(CLK_RATE_REAL * CLK_RATE_SCALE + 0.5));
++  localparam clk_rate_q_t MEM_PHASE_LIMIT = (CLK_RATE_Q > Q_ONE) ? (CLK_RATE_Q - Q_ONE) : '0;
++
++  typedef enum logic [1:0] {
++    TXN_IDLE,
++    TXN_ISSUE,
++    TXN_INFLIGHT
++  } txn_state_t;
++
++  typedef enum logic [1:0] {
++    ENTRY_IDLE,
++    ENTRY_DELAY,
++    ENTRY_RESP
++  } entry_state_t;
++
++  typedef struct packed {
++    txn_state_t state;
++    logic       id_valid;
++    in_axi_id_t original_id;
++    time_cnt_t  start_cpu_cnt;
++    time_cnt_t  start_mem_cnt;
++  } w_txn_entry_t;
++
++  typedef struct packed {
++    entry_state_t state;
++    in_axi_id_t   original_id;
++    logic [1:0]   bresp;
++    time_cnt_t    target_mem_cnt;
++  } w_fifo_entry_t;
++
++`ifndef SYNTHESIS
++  initial begin
++    if (W_TXN_DEPTH == 0) $fatal(1, "W_TXN_DEPTH must be > 0");
++    if (W_FIFO_DEPTH == 0) $fatal(1, "W_FIFO_DEPTH must be > 0");
++    if (OUT_AXI_ID_WIDTH < W_TXN_IDX_W) $fatal(1, "OUT_AXI_ID_WIDTH is too small for W_TXN_DEPTH");
++    if ((W_FIFO_DEPTH & (W_FIFO_DEPTH - 1)) != 0) $fatal(1, "W_FIFO_DEPTH must be a power of two");
++  end
++`endif
++
++  time_cnt_t out_clk_cnt, mem_clk_cnt, mem_clk_now;
++  clk_rate_q_t mem_phase, mem_phase_next;
++  logic mem_clk_edge;
++
++  w_txn_entry_t w_txn[W_TXN_DEPTH];
++  w_fifo_entry_t w_fifo[W_FIFO_DEPTH];
++  w_fifo_idx_t w_fifo_wptr, w_fifo_rptr;
++  w_fifo_cnt_t w_reserved_count;
++
++  logic txn_alloc_found, same_id_busy, txn_alloc_fire;
++  w_txn_idx_t txn_alloc_idx, active_txn_idx;
++
++  // 只维护当前一对 AW/W；W 无 ID，必须等两路发送完成才能开始下一对。
++  logic pair_valid, pair_available;
++  w_txn_idx_t pair_txn_idx;
++  logic aw_received, wlast_received, aw_sent, wlast_sent;
++  logic pair_start_fire, pair_done;
++  logic in_aw_fire, in_w_fire, in_wlast_fire, out_aw_fire, out_wlast_fire;
++
++  logic aw_hold_valid;
++  out_axi_id_t aw_hold_id;
++  logic [AXI_ADDR_WIDTH-1:0] aw_hold_addr;
++  logic [7:0] aw_hold_len;
++  logic [2:0] aw_hold_size;
++  logic [1:0] aw_hold_burst;
++  logic w_hold_valid;
++  logic [AXI_DATA_WIDTH-1:0] w_hold_data;
++  logic [AXI_DATA_WIDTH/8-1:0] w_hold_strb;
++  logic w_hold_last;
++
++  logic b_match, out_b_fire, in_b_fire;
++  w_txn_idx_t b_match_txn_idx;
++  in_axi_id_t b_match_original_id;
++  time_cnt_t b_match_start_cpu, b_match_start_mem;
++  time_cnt_t b_raw_latency, b_target_mem_cnt;
++
++  // AW/W 分配与配对
++
++  always_comb begin
++    txn_alloc_found = 1'b0;
++    txn_alloc_idx = '0;
++    same_id_busy = 1'b0;
++    for (int unsigned i = 0; i < W_TXN_DEPTH; i++) begin
++      if (!txn_alloc_found && (w_txn[i].state == TXN_IDLE)) begin
++        txn_alloc_found = 1'b1;
++        txn_alloc_idx   = w_txn_idx_t'(i);
++      end
++      if ((w_txn[i].state != TXN_IDLE) && w_txn[i].id_valid && (w_txn[i].original_id == in_awid))
++        same_id_busy = 1'b1;
++    end
++  end
++
++  assign pair_available = pair_valid || (txn_alloc_found &&
++                                         (w_reserved_count < w_fifo_cnt_t'(W_FIFO_DEPTH)));
++  assign active_txn_idx = pair_valid ? pair_txn_idx : txn_alloc_idx;
++  assign in_awready = !reset && mem_clk_edge && pair_available &&
++                      !aw_received && !aw_hold_valid && !same_id_busy;
++  assign in_wready = !reset && mem_clk_edge && pair_available && !wlast_received && !w_hold_valid;
++  assign in_aw_fire = in_awvalid && in_awready;
++  assign in_w_fire = in_wvalid && in_wready;
++  assign in_wlast_fire = in_w_fire && in_wlast;
++  assign txn_alloc_fire = !pair_valid && (in_aw_fire || in_w_fire);
++
++  assign out_awvalid = !reset && (aw_hold_valid || in_aw_fire);
++  assign out_awid = aw_hold_valid ? aw_hold_id : out_axi_id_t'(active_txn_idx);
++  assign out_awaddr = aw_hold_valid ? aw_hold_addr : in_awaddr;
++  assign out_awlen = aw_hold_valid ? aw_hold_len : in_awlen;
++  assign out_awsize = aw_hold_valid ? aw_hold_size : in_awsize;
++  assign out_awburst = aw_hold_valid ? aw_hold_burst : in_awburst;
++  assign out_aw_fire = out_awvalid && out_awready;
++
++  assign out_wvalid = !reset && (w_hold_valid || in_w_fire);
++  assign out_wdata = w_hold_valid ? w_hold_data : in_wdata;
++  assign out_wstrb = w_hold_valid ? w_hold_strb : in_wstrb;
++  assign out_wlast = w_hold_valid ? w_hold_last : in_wlast;
++  assign out_wlast_fire = out_wvalid && out_wready && out_wlast;
++
++  // 从 in 侧两路均完成的那一拍开始计时，包括后续下游反压等待。
++  assign pair_start_fire = !(aw_received && wlast_received) &&
++                           (aw_received || in_aw_fire) && (wlast_received || in_wlast_fire);
++  assign pair_done = (aw_sent || out_aw_fire) && (wlast_sent || out_wlast_fire);
++
++  always_ff @(posedge clock) begin
++    if (reset || pair_done) begin
++      pair_valid <= 1'b0;
++      pair_txn_idx <= '0;
++      aw_received <= 1'b0;
++      wlast_received <= 1'b0;
++      aw_sent <= 1'b0;
++      wlast_sent <= 1'b0;
++    end else begin
++      if (txn_alloc_fire) begin
++        pair_valid   <= 1'b1;
++        pair_txn_idx <= txn_alloc_idx;
++      end
++      if (in_aw_fire) aw_received <= 1'b1;
++      if (in_wlast_fire) wlast_received <= 1'b1;
++      if (out_aw_fire) aw_sent <= 1'b1;
++      if (out_wlast_fire) wlast_sent <= 1'b1;
++    end
++  end
++
++  // 首次接收 AW 或 W 时预留一个响应槽，直到 in_b 握手才归还。
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      w_reserved_count <= '0;
++    end else begin
++      case ({
++        txn_alloc_fire, in_b_fire
++      })
++        2'b10:   w_reserved_count <= w_reserved_count + w_fifo_cnt_t'(1);
++        2'b01:   w_reserved_count <= w_reserved_count - w_fifo_cnt_t'(1);
++        default: ;
++      endcase
++    end
++  end
++
++  always_ff @(posedge clock) begin : w_txn_update
++    for (int unsigned i = 0; i < W_TXN_DEPTH; i++) begin
++      if (reset) begin
++        w_txn[i] <= '0;
++      end else if ((pair_valid || txn_alloc_fire) && (active_txn_idx == w_txn_idx_t'(i))) begin
++        if (txn_alloc_fire) w_txn[i] <= '0;
++        w_txn[i].state <= pair_done ? TXN_INFLIGHT : TXN_ISSUE;
++        if (in_aw_fire) begin
++          w_txn[i].id_valid <= 1'b1;
++          w_txn[i].original_id <= in_awid;
++        end
++        if (pair_start_fire) begin
++          w_txn[i].start_cpu_cnt <= out_clk_cnt;
++          w_txn[i].start_mem_cnt <= mem_clk_now;
++        end
++      end else if (out_b_fire && (b_match_txn_idx == w_txn_idx_t'(i))) begin
++        w_txn[i].state <= TXN_IDLE;
++      end
++    end
++  end
++
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      aw_hold_valid <= 1'b0;
++      aw_hold_id <= '0;
++      aw_hold_addr <= '0;
++      aw_hold_len <= '0;
++      aw_hold_size <= '0;
++      aw_hold_burst <= '0;
++      w_hold_valid <= 1'b0;
++      w_hold_data <= '0;
++      w_hold_strb <= '0;
++      w_hold_last <= 1'b0;
++    end else begin
++      if (aw_hold_valid) begin
++        if (out_awready) aw_hold_valid <= 1'b0;
++      end else if (in_aw_fire && !out_awready) begin
++        aw_hold_valid <= 1'b1;
++        aw_hold_id <= out_axi_id_t'(active_txn_idx);
++        aw_hold_addr <= in_awaddr;
++        aw_hold_len <= in_awlen;
++        aw_hold_size <= in_awsize;
++        aw_hold_burst <= in_awburst;
++      end
++      if (w_hold_valid) begin
++        if (out_wready) w_hold_valid <= 1'b0;
++      end else if (in_w_fire && !out_wready) begin
++        w_hold_valid <= 1'b1;
++        w_hold_data  <= in_wdata;
++        w_hold_strb  <= in_wstrb;
++        w_hold_last  <= in_wlast;
++      end
++    end
++  end
++
++  // B 回填与延迟 FIFO
++
++  always_comb begin
++    b_match = 1'b0;
++    b_match_txn_idx = '0;
++    b_match_original_id = '0;
++    b_match_start_cpu = '0;
++    b_match_start_mem = '0;
++    // 必须在截断 ID 和访问事务表之前检查完整 BID。
++    if (out_bvalid && (out_bid <= out_axi_id_t'(W_TXN_DEPTH - 1))) begin
++      b_match_txn_idx = w_txn_idx_t'(out_bid);
++      if ((w_txn[b_match_txn_idx].state == TXN_INFLIGHT) &&
++          (w_fifo[w_fifo_wptr].state == ENTRY_IDLE)) begin
++        b_match = 1'b1;
++        b_match_original_id = w_txn[b_match_txn_idx].original_id;
++        b_match_start_cpu = w_txn[b_match_txn_idx].start_cpu_cnt;
++        b_match_start_mem = w_txn[b_match_txn_idx].start_mem_cnt;
++      end
++    end
++  end
++
++  assign out_bready = !reset && b_match;
++  assign out_b_fire = out_bvalid && out_bready;
++  assign b_raw_latency = out_b_fire ? (out_clk_cnt - b_match_start_cpu) : '0;
++  assign b_target_mem_cnt = out_b_fire ? (b_match_start_mem + b_raw_latency) : '0;
++
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      w_fifo_wptr <= '0;
++      w_fifo_rptr <= '0;
++    end else begin
++      if (out_b_fire)
++        w_fifo_wptr <= (w_fifo_wptr == w_fifo_idx_t'(W_FIFO_DEPTH - 1)) ?
++                       '0 : w_fifo_wptr + w_fifo_idx_t'(1);
++      if (in_b_fire)
++        w_fifo_rptr <= (w_fifo_rptr == w_fifo_idx_t'(W_FIFO_DEPTH - 1)) ?
++                       '0 : w_fifo_rptr + w_fifo_idx_t'(1);
++    end
++  end
++
++  always_ff @(posedge clock) begin : w_fifo_update
++    for (int unsigned i = 0; i < W_FIFO_DEPTH; i++) begin
++      if (reset) begin
++        w_fifo[i] <= '0;
++      end else begin
++        case (w_fifo[i].state)
++          ENTRY_IDLE: begin
++            if (out_b_fire && (w_fifo_wptr == w_fifo_idx_t'(i))) begin
++              w_fifo[i].original_id <= b_match_original_id;
++              w_fifo[i].bresp <= out_bresp;
++              w_fifo[i].target_mem_cnt <= b_target_mem_cnt;
++              w_fifo[i].state <= (mem_clk_now == b_target_mem_cnt) ? ENTRY_RESP : ENTRY_DELAY;
++            end
++          end
++          ENTRY_DELAY: begin
++            if (mem_clk_edge && (mem_clk_now == w_fifo[i].target_mem_cnt))
++              w_fifo[i].state <= ENTRY_RESP;
++          end
++          ENTRY_RESP: begin
++            if (in_b_fire && (w_fifo_rptr == w_fifo_idx_t'(i))) w_fifo[i].state <= ENTRY_IDLE;
++          end
++          default: w_fifo[i].state <= ENTRY_IDLE;
++        endcase
++      end
++    end
++  end
++
++  // 按下游 B 握手顺序返回，恢复请求端 ID。
++  assign in_bvalid = !reset && (w_fifo[w_fifo_rptr].state == ENTRY_RESP);
++  assign in_bid = w_fifo[w_fifo_rptr].original_id;
++  assign in_bresp = w_fifo[w_fifo_rptr].bresp;
++  assign in_b_fire = in_bvalid && in_bready;
++
++  // 定点相位累加模拟 MEM 时钟。
++
++  always_ff @(posedge clock) begin
++    if (reset) out_clk_cnt <= '0;
++    else out_clk_cnt <= out_clk_cnt + time_cnt_t'(1);
++  end
++
++  assign mem_clk_edge = (MEM_PHASE_LIMIT == '0) ? 1'b1 : (mem_phase >= MEM_PHASE_LIMIT);
++  assign mem_phase_next = mem_clk_edge ? (mem_phase - MEM_PHASE_LIMIT) : (mem_phase + Q_ONE);
++  assign mem_clk_now = mem_clk_cnt + (mem_clk_edge ? time_cnt_t'(1) : time_cnt_t'(0));
++
++  always_ff @(posedge clock) begin
++    if (reset) begin
++      mem_phase   <= '0;
++      mem_clk_cnt <= '0;
++    end else begin
++      mem_phase <= mem_phase_next;
++      if (mem_clk_edge) mem_clk_cnt <= mem_clk_cnt + time_cnt_t'(1);
++    end
++  end
++
++`ifndef SYNTHESIS
++  always_ff @(posedge clock) begin
++    if (!reset) begin
++      if (out_bvalid) begin
++        if (out_bid > out_axi_id_t'(W_TXN_DEPTH - 1)) begin
++          $error("Invalid internal BID: %0d", out_bid);
++        end else begin
++          // 完成下游 AW/W 的当拍可观察到 B，但推迟到 INFLIGHT 后接收。
++          if ((w_txn[w_txn_idx_t'(out_bid)].state != TXN_INFLIGHT) &&
++              !(pair_done && (out_bid == out_axi_id_t'(active_txn_idx))))
++            $error("B response for non-inflight transaction: BID=%0d", out_bid);
++          if ((w_txn[w_txn_idx_t'(out_bid)].state == TXN_INFLIGHT) &&
++              (w_fifo[w_fifo_wptr].state != ENTRY_IDLE))
++            $error("B FIFO overflow: write pointer %0d is not idle", w_fifo_wptr);
++        end
++      end
++      if (w_reserved_count > w_fifo_cnt_t'(W_FIFO_DEPTH))
++        $error("W reserved response count overflow: %0d", w_reserved_count);
++      if (in_b_fire && (w_reserved_count == '0)) $error("W reserved response count underflow");
++    end
++  end
++`endif
+ 
+ endmodule
+diff --git a/perip/amba/tests/axi4_write_delayer_test.cpp b/perip/amba/tests/axi4_write_delayer_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..850cff1f00b3029b9947cc3110d8910f324aa76b
+--- /dev/null
++++ b/perip/amba/tests/axi4_write_delayer_test.cpp
+@@ -0,0 +1,353 @@
++#include "Vaxi4_write_delayer.h"
++#include "verilated.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++#include <deque>
++#include <iostream>
++#include <random>
++#include <stdexcept>
++#include <vector>
++
++// The reference model observes only public AXI ports. Its MEM time comes from
++// elapsed CPU cycles and the quantized clock ratio, not the DUT phase counter.
++struct Transaction {
++  unsigned id, beats, mode;
++  bool aw_in = false, aw_out = false, started = false, b_taken = false;
++  unsigned w_in = 0, w_out = 0, internal_id = 0;
++  int64_t start_cpu = -1, b_due = -1;
++  uint64_t start_mem = 0;
++};
++
++struct Response {
++  unsigned transaction, id, resp;
++  uint64_t target;
++  int64_t ready_cycle;
++};
++
++class Test {
++ public:
++  Vaxi4_write_delayer dut;
++  std::mt19937 random;
++  std::vector<Transaction> tx;
++  std::deque<Response> responses;
++  unsigned aw_in = 0, w_in = 0, aw_out = 0, w_out = 0, returned = 0;
++  unsigned reserved = 0, outstanding = 0, max_reserved = 0, max_outstanding = 0;
++  unsigned aw_first = 0, w_first = 0, together = 0, reordered = 0, reused_id = 0;
++  unsigned simultaneous_credit = 0, fifo_stalls = 0, txn_stalls = 0;
++  uint64_t cycle = 0;
++  int b_pick = -1;
++  bool aw_pending = false, w_pending = false;
++  bool aw_stalled = false, w_stalled = false, b_stalled = false;
++  uint64_t saved_aw = 0, saved_w = 0, saved_b = 0;
++  static constexpr uint64_t mask = (uint64_t{1} << TIME_WIDTH) - 1;
++
++  explicit Test(unsigned seed, unsigned count) : random(seed) {
++    for (unsigned i = 0; i < count; ++i) {
++      // Repeated IDs exercise exclusion and reuse while older B responses wait.
++      unsigned id = (i >= 16 && i % 12 < 4) ? 5 : (i % 16);
++      unsigned beats = i % 19 == 0 ? 256 : 1 + random() % 8;
++      tx.push_back({id, beats, i % 3});
++    }
++    reset();
++  }
++
++  void check(bool ok, const char* message) {
++    if (!ok) throw std::runtime_error("cycle " + std::to_string(cycle) + ": " + message);
++  }
++
++  uint64_t mem_now() const { return ((cycle + 1) * 256 / CLOCK_Q) & mask; }
++  bool mem_edge() const { return (cycle + 1) * 256 / CLOCK_Q != cycle * 256 / CLOCK_Q; }
++  static uint32_t data(unsigned transaction, unsigned beat) {
++    return 0xa5000000u ^ (transaction * 0x10001u) ^ (beat * 0x10203u);
++  }
++  static unsigned strb(unsigned transaction, unsigned beat) { return (transaction + beat) % 16; }
++  uint64_t aw_payload() const {
++    return uint64_t(dut.out_awaddr) | (uint64_t(dut.out_awid) << 32) |
++           (uint64_t(dut.out_awlen) << 36) | (uint64_t(dut.out_awsize) << 44) |
++           (uint64_t(dut.out_awburst) << 47);
++  }
++  uint64_t w_payload() const {
++    return uint64_t(dut.out_wdata) | (uint64_t(dut.out_wstrb) << 32) |
++           (uint64_t(dut.out_wlast) << 36);
++  }
++  uint64_t b_payload() const { return dut.in_bid | (uint64_t(dut.in_bresp) << 4); }
++
++  void reset() {
++    dut.clock = 0;
++    dut.reset = 1;
++    dut.in_awvalid = dut.in_wvalid = dut.out_bvalid = 0;
++    dut.out_awready = dut.out_wready = dut.in_bready = 0;
++    dut.eval();
++    dut.clock = 1;
++    dut.eval();
++    dut.clock = 0;
++    dut.reset = 0;
++    dut.eval();
++    for (auto& t : tx) t = Transaction{t.id, t.beats, t.mode};
++    responses.clear();
++    aw_in = w_in = aw_out = w_out = returned = reserved = outstanding = 0;
++    max_reserved = max_outstanding = aw_first = w_first = together = reordered = reused_id = 0;
++    simultaneous_credit = fifo_stalls = txn_stalls = 0;
++    cycle = 0;
++    b_pick = -1;
++    aw_pending = w_pending = aw_stalled = w_stalled = b_stalled = false;
++  }
++
++  void drive(bool block_b = false, bool block_requests = false, bool block_out_b = false) {
++    dut.clock = 0;
++    // Each source keeps VALID asserted until a handshake. AW-first and W-first
++    // cases wait for the entire opposite in-side request, making skew explicit.
++    if (aw_in < tx.size()) {
++      auto& t = tx[aw_in];
++      if (!aw_pending && (t.mode != 1 || t.w_in == t.beats) && random() % 4 != 0)
++        aw_pending = true;
++      dut.in_awid = t.id;
++      dut.in_awaddr = 0x80000000u + aw_in * 1024;
++      dut.in_awlen = t.beats - 1;
++      dut.in_awsize = 2;
++      dut.in_awburst = aw_in % 3;
++    }
++    if (w_in < tx.size()) {
++      auto& t = tx[w_in];
++      if (!w_pending && (t.mode != 0 || t.aw_in) && random() % 4 != 0) w_pending = true;
++      dut.in_wdata = data(w_in, t.w_in);
++      dut.in_wstrb = strb(w_in, t.w_in);
++      dut.in_wlast = t.w_in + 1 == t.beats;
++    }
++    dut.in_awvalid = aw_pending;
++    dut.in_wvalid = w_pending;
++    // Periodic long stalls ensure hold registers span several MEM edges.
++    dut.out_awready = !block_requests && cycle % 53 >= 9 && random() % 3 != 0;
++    dut.out_wready = !block_requests && cycle % 47 >= 11 && random() % 3 != 0;
++    dut.in_bready = !block_b && cycle % 71 >= 17 && random() % 3 != 0;
++    if (b_pick < 0 && !block_out_b) {
++      for (int i = int(tx.size()) - 1; i >= 0; --i) {
++        const auto& t = tx[i];
++        if (!t.b_taken && t.b_due >= 0 && uint64_t(t.b_due) <= cycle) {
++          b_pick = i;
++          break;
++        }
++      }
++    }
++    dut.out_bvalid = b_pick >= 0;
++    if (b_pick >= 0) {
++      dut.out_bid = tx[b_pick].internal_id;
++      dut.out_bresp = unsigned(b_pick) % 4;
++    }
++    dut.eval();
++    // Invalid high BID bits must not alias a live slot; test combinationally so
++    // the intended clocked diagnostic does not abort this positive regression.
++    if (TXN_DEPTH < 16 && cycle % 31 == 0) {
++      auto valid = dut.out_bvalid;
++      auto id = dut.out_bid;
++      dut.out_bvalid = 1;
++      dut.out_bid = 15;
++      dut.eval();
++      check(!dut.out_bready, "invalid BID aliases a transaction");
++      dut.out_bvalid = valid;
++      dut.out_bid = id;
++      dut.eval();
++    }
++  }
++
++  void step() {
++    bool iaw = dut.in_awvalid && dut.in_awready;
++    bool iw = dut.in_wvalid && dut.in_wready;
++    bool oaw = dut.out_awvalid && dut.out_awready;
++    bool ow = dut.out_wvalid && dut.out_wready;
++    bool ob = dut.out_bvalid && dut.out_bready;
++    bool ib = dut.in_bvalid && dut.in_bready;
++    check(!iaw || mem_edge(), "AW accepted away from MEM edge");
++    check(!iw || mem_edge(), "W accepted away from MEM edge");
++    if (aw_stalled) check(dut.out_awvalid && aw_payload() == saved_aw, "AW changed under backpressure");
++    if (w_stalled) check(dut.out_wvalid && w_payload() == saved_w, "W changed under backpressure");
++    if (b_stalled) check(dut.in_bvalid && b_payload() == saved_b, "B changed under backpressure");
++    aw_stalled = dut.out_awvalid && !dut.out_awready;
++    w_stalled = dut.out_wvalid && !dut.out_wready;
++    b_stalled = dut.in_bvalid && !dut.in_bready;
++    saved_aw = aw_payload();
++    saved_w = w_payload();
++    saved_b = b_payload();
++
++    bool expect_b = !responses.empty() && responses.front().ready_cycle >= 0 &&
++                    uint64_t(responses.front().ready_cycle) <= cycle;
++    check(bool(dut.in_bvalid) == expect_b, "B response timing mismatch");
++    if (expect_b) {
++      check(dut.in_bid == responses.front().id, "B original ID/order mismatch");
++      check(dut.in_bresp == responses.front().resp, "BRESP mismatch");
++    }
++    if (ib) {
++      check(reserved > 0, "response reservation underflow");
++      --reserved;
++      ++returned;
++      responses.pop_front();
++    }
++    for (auto& r : responses) {
++      if (r.ready_cycle < 0 && mem_edge() && mem_now() == r.target) r.ready_cycle = cycle + 1;
++    }
++
++    unsigned allocations = 0;
++    auto allocate = [&](unsigned i) {
++      auto& t = tx[i];
++      if (t.started) return;
++      if (i > 0) check(tx[i - 1].aw_out && tx[i - 1].w_out == tx[i - 1].beats,
++                       "next pair accepted before previous pair sent");
++      check(reserved < FIFO_DEPTH, "FIFO capacity exceeded");
++      check(outstanding < TXN_DEPTH, "transaction capacity exceeded");
++      t.started = true;
++      ++reserved;
++      ++outstanding;
++      ++allocations;
++    };
++    if (iaw) {
++      allocate(aw_in);
++      auto& t = tx[aw_in];
++      for (unsigned i = 0; i < aw_in; ++i)
++        check(!tx[i].aw_in || tx[i].b_taken || tx[i].id != t.id, "same ID accepted while busy");
++      for (const auto& r : responses) if (r.id == t.id) ++reused_id;
++      t.aw_in = true;
++      ++aw_in;
++      aw_pending = false;
++    }
++    if (iw) {
++      allocate(w_in);
++      auto& t = tx[w_in];
++      ++t.w_in;
++      if (t.w_in == t.beats) ++w_in;
++      w_pending = false;
++    }
++    for (auto& t : tx) {
++      if (t.start_cpu < 0 && t.aw_in && t.w_in == t.beats) {
++        t.start_cpu = cycle;
++        t.start_mem = mem_now();
++        if (iaw && iw) ++together;
++        else if (iaw) ++w_first;
++        else ++aw_first;
++      }
++    }
++    if (oaw) {
++      check(aw_out < aw_in, "unaccepted AW sent downstream");
++      auto& t = tx[aw_out];
++      check(dut.out_awid < TXN_DEPTH, "internal AWID outside table");
++      check(dut.out_awaddr == 0x80000000u + aw_out * 1024 && dut.out_awlen == t.beats - 1 &&
++            dut.out_awsize == 2 && dut.out_awburst == aw_out % 3, "AW payload mismatch");
++      for (unsigned i = 0; i < aw_out; ++i)
++        check(!tx[i].aw_out || tx[i].b_taken || tx[i].internal_id != dut.out_awid,
++              "live internal AWID reused");
++      t.aw_out = true;
++      t.internal_id = dut.out_awid;
++      ++aw_out;
++    }
++    if (ow) {
++      check(w_out < tx.size(), "extra W beat");
++      auto& t = tx[w_out];
++      check(t.w_out < t.w_in, "unaccepted W sent downstream");
++      check(dut.out_wdata == data(w_out, t.w_out) && dut.out_wstrb == strb(w_out, t.w_out) &&
++            bool(dut.out_wlast) == (t.w_out + 1 == t.beats), "W payload/order mismatch");
++      ++t.w_out;
++      if (t.w_out == t.beats) ++w_out;
++    }
++    for (auto& t : tx) {
++      if (t.aw_out && t.w_out == t.beats && t.b_due < 0) t.b_due = cycle + 1 + random() % 50;
++    }
++    if (ob) {
++      check(b_pick >= 0, "unexpected downstream B handshake");
++      auto& t = tx[b_pick];
++      check(t.aw_out && t.w_out == t.beats && !t.b_taken, "B accepted before request sent");
++      check(t.start_cpu >= 0, "B accepted before input pair complete");
++      for (int i = 0; i < b_pick; ++i) if (tx[i].started && !tx[i].b_taken) ++reordered;
++      uint64_t latency = (cycle - uint64_t(t.start_cpu)) & mask;
++      uint64_t target = (t.start_mem + latency) & mask;
++      responses.push_back({unsigned(b_pick), t.id, unsigned(b_pick) % 4, target,
++                           target == mem_now() ? int64_t(cycle + 1) : -1});
++      t.b_taken = true;
++      --outstanding;
++      b_pick = -1;
++    }
++    simultaneous_credit += ib && allocations != 0;
++    max_reserved = std::max(max_reserved, reserved);
++    max_outstanding = std::max(max_outstanding, outstanding);
++    fifo_stalls += mem_edge() && reserved == FIFO_DEPTH && !iaw && !iw;
++    txn_stalls += mem_edge() && outstanding == TXN_DEPTH && !iaw && !iw;
++    dut.clock = 1;
++    dut.eval();
++    ++cycle;
++  }
++
++  void run() {
++    // Fill transaction slots without B, then fill response reservations while
++    // upstream B is blocked. Finally drain under randomized channel backpressure.
++    const uint64_t phase_length = TIME_WIDTH < 16 ? 3000 : 16000;
++    while (returned < tx.size() && cycle < 160000) {
++      drive(cycle < 2 * phase_length, false, cycle < phase_length);
++      step();
++    }
++    check(returned == tx.size(), "timeout/deadlock");
++    check(aw_in == tx.size() && w_in == tx.size() && aw_out == tx.size() && w_out == tx.size(),
++          "request streams did not drain");
++    check(reserved == 0 && outstanding == 0 && responses.empty(), "leaked transaction/credit");
++    check(aw_first && w_first && together, "missing AW/W ordering coverage");
++    check(max_reserved == FIFO_DEPTH, "FIFO never filled");
++    check(max_outstanding == std::min(TXN_DEPTH, FIFO_DEPTH), "transaction capacity not exercised");
++    if (TXN_DEPTH > 1 && FIFO_DEPTH > 1) check(reordered > 0, "B reordering not exercised");
++    // Extra idle cycles catch duplicate responses after drain.
++    for (unsigned i = 0; i < 30; ++i) { drive(); step(); }
++    std::cout << "PASS rate_q=" << CLOCK_Q << " txn=" << TXN_DEPTH << " fifo=" << FIFO_DEPTH
++              << " time_width=" << TIME_WIDTH << " transactions=" << returned
++              << " cycles=" << cycle << " aw_first/w_first/same=" << aw_first << '/' << w_first
++              << '/' << together << " reordered=" << reordered << " reused_id=" << reused_id
++              << " simultaneous_credit=" << simultaneous_credit
++              << " full_stalls=" << fifo_stalls << '/' << txn_stalls << '\n';
++  }
++};
++
++int main(int argc, char** argv) {
++  Verilated::commandArgs(argc, argv);
++  try {
++    // A B offered on the final downstream request edge must wait one cycle for
++    // the transaction to become inflight, including allocation and completion
++    // on the same edge for a single-beat write.
++    Test immediate(0x1234, 1);
++    immediate.tx[0].beats = 1;
++    immediate.tx[0].mode = 2;
++    bool offered_on_completion = false;
++    while (!immediate.returned && immediate.cycle < 100) {
++      immediate.drive();
++      immediate.dut.out_awready = immediate.dut.out_wready = immediate.dut.in_bready = 1;
++      if (!immediate.tx[0].started) {
++        immediate.dut.in_awvalid = immediate.dut.in_wvalid = 1;
++        immediate.aw_pending = immediate.w_pending = true;
++      }
++      immediate.dut.eval();
++      if (immediate.dut.out_awvalid && immediate.dut.out_wvalid && immediate.dut.out_wlast) {
++        immediate.b_pick = 0;
++        immediate.dut.out_bvalid = 1;
++        immediate.dut.out_bid = immediate.dut.out_awid;
++        immediate.dut.out_bresp = 0;
++        immediate.dut.eval();
++        immediate.check(!immediate.dut.out_bready, "B accepted on request completion edge");
++        offered_on_completion = true;
++      }
++      immediate.step();
++    }
++    immediate.check(offered_on_completion && immediate.returned == 1, "immediate B did not drain");
++
++    Test test(0x5a17, 180);
++    // Reset with an AW held by downstream backpressure.
++    for (unsigned i = 0; i < 20; ++i) { test.drive(true, true); test.step(); }
++    test.check(test.aw_in > test.aw_out, "reset test did not populate AW hold");
++    test.check(test.tx[0].w_in > test.tx[0].w_out, "reset test did not populate W hold");
++    test.reset();
++    // Reset with live transactions and delayed/blocked B responses.
++    for (unsigned i = 0; i < 6000; ++i) { test.drive(true); test.step(); }
++    test.check(test.reserved > 0 && !test.responses.empty(), "reset test did not queue B");
++    test.reset();
++    test.run();
++  } catch (const std::exception& error) {
++    std::cerr << "FAIL: " << error.what() << '\n';
++    return EXIT_FAILURE;
++  }
++  return EXIT_SUCCESS;
++}
+diff --git a/perip/amba/tests/run_write_delayer.sh b/perip/amba/tests/run_write_delayer.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..be54fb2c3bea893377d494216890c73952a6bf8e
+--- /dev/null
++++ b/perip/amba/tests/run_write_delayer.sh
+@@ -0,0 +1,26 @@
++#!/usr/bin/env bash
++set -euo pipefail
++
++repo_root=$(cd "$(dirname "$0")/../../.." && pwd)
++test_root="$repo_root/build/axi4_write_delayer_tests"
++mkdir -p "$test_root"
++
++# rate, quantized rate, transaction depth, FIFO depth, time counter width
++configs=("3.1415926 804 8 16 32" "1.0 256 8 16 32" "2.0 512 8 16 32"
++         "3.1415926 804 1 1 32" "3.1415926 804 3 2 32" "2.0 512 3 4 12")
++for config in "${configs[@]}"; do
++  read -r rate rate_q txn_depth fifo_depth time_width <<< "$config"
++  name="q${rate_q}_t${txn_depth}_f${fifo_depth}_w${time_width}"
++  output="$test_root/$name"
++  mkdir -p "$output"
++  verilator --cc --exe --build -j 2 --top-module axi4_write_delayer \
++    --Mdir "$output" -GCLK_RATE_REAL="$rate" -GW_TXN_DEPTH="$txn_depth" \
++    -GW_FIFO_DEPTH="$fifo_depth" -GTIME_CNT_WIDTH="$time_width" \
++    -CFLAGS "-DCLOCK_Q=$rate_q -DTXN_DEPTH=$txn_depth -DFIFO_DEPTH=$fifo_depth -DTIME_WIDTH=$time_width" \
++    "$repo_root/perip/amba/axi4_delayer.sv" \
++    "$repo_root/perip/amba/tests/axi4_write_delayer_test.cpp" > "$output/build.log" 2>&1 || {
++      cat "$output/build.log"
++      exit 1
++    }
++  "$output/Vaxi4_write_delayer"
++done
+-- 
+2.43.0
+

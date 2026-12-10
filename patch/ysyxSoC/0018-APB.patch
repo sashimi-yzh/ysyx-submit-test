@@ -1,0 +1,56 @@
+From 079cb89a0d8999ed492dee456bf7da78ce06705f Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Thu, 17 Sep 2026 10:02:59 +0800
+Subject: [PATCH 18/23] =?UTF-8?q?=E6=A0=A1=E5=87=86=20APB=20=E5=BB=B6?=
+ =?UTF-8?q?=E8=BF=9F=E8=AE=A1=E6=95=B0=E4=B8=8E=E9=A2=91=E7=8E=87?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ perip/amba/apb_delayer.v | 8 +++++---
+ src/Top.scala            | 2 +-
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/perip/amba/apb_delayer.v b/perip/amba/apb_delayer.v
+index 49454c77096b6c7d9fb5b3e498bb0a1eb36fb8ed..049ff255e53eb820186088afa0299d590fe80cfb 100644
+--- a/perip/amba/apb_delayer.v
++++ b/perip/amba/apb_delayer.v
+@@ -48,7 +48,7 @@ module apb_delayer #(
+     case (state_q)
+       IDLE: if (in_psel && !in_penable) state_d = ACCESS;
+       ACCESS: if (out_pready) state_d = DELAY;
+-      DELAY: if ((delay_cnt_q & ACCURACY_STRB) == 0) state_d = RESP;
++      DELAY: if ((delay_cnt_q & ACCURACY_STRB) == ACCURACY) state_d = RESP;
+       RESP: state_d = IDLE;
+       default: state_d = IDLE;
+     endcase
+@@ -62,8 +62,10 @@ module apb_delayer #(
+   always @(*) begin
+     delay_cnt_d = delay_cnt_q;
+     case (state_q)
+-      IDLE: if (in_psel) delay_cnt_d = delay_cnt_q + STEP;
+-      ACCESS: if (!out_pready) delay_cnt_d = delay_cnt_q + STEP;
++      IDLE: if (in_psel) delay_cnt_d = delay_cnt_q + STEP - ACCURACY;
++      ACCESS:
++      if (!out_pready) delay_cnt_d = delay_cnt_q + STEP - ACCURACY;
++      else delay_cnt_d = delay_cnt_q - ACCURACY;
+       DELAY: delay_cnt_d = delay_cnt_q - ACCURACY;
+       RESP: delay_cnt_d = 32'b0;
+       default: delay_cnt_d = 32'b0;
+diff --git a/src/Top.scala b/src/Top.scala
+index 2913155b116fb91fef7e90d87d99a7f0a6452af1..c00378a687e0a5abe9b193a46de901257ac051cf 100644
+--- a/src/Top.scala
++++ b/src/Top.scala
+@@ -7,7 +7,7 @@ import freechips.rocketchip.diplomacy.LazyModule
+ 
+ object Config {
+   def hasChipLink: Boolean = false
+-  def sdramUseAXI: Boolean = true
++  def sdramUseAXI: Boolean = false
+ }
+ 
+ class ysyxSoCTop extends Module {
+-- 
+2.43.0
+

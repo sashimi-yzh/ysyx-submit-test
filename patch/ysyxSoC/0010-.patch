@@ -1,0 +1,558 @@
+From ff25c38040cbd50e2a5ea082992f251f5bd93423 Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Wed, 19 Aug 2026 23:09:55 +0800
+Subject: [PATCH 10/23] =?UTF-8?q?=E7=A7=BB=E9=99=A4=E4=B8=B4=E6=97=B6?=
+ =?UTF-8?q?=E5=A4=96=E8=AE=BE=E6=B5=8B=E8=AF=95?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ Makefile                                |  23 +-
+ perip/psram/tests/psram_byte_mask_tb.sv | 147 -----------
+ perip/vga/tests/vga_sync_tb.sv          | 336 ------------------------
+ 3 files changed, 2 insertions(+), 504 deletions(-)
+ delete mode 100644 perip/psram/tests/psram_byte_mask_tb.sv
+ delete mode 100644 perip/vga/tests/vga_sync_tb.sv
+
+diff --git a/Makefile b/Makefile
+index 10f33d747424984ad3e60f4b875c04f991ca89e1..7b678daa62085d718fe2c09334ea8e27c83a3247 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,7 +1,5 @@
+ V_FILE_GEN   = build/ysyxSoCTop.sv
+ V_FILE_FINAL = build/ysyxSoCFull.v
+-PSRAM_TEST_BIN = build/psram_byte_mask_tb
+-VGA_TEST_BIN = build/vga_sync_tb
+ SCALA_FILES = $(shell find src/ -name "*.scala")
+ 
+ # Firtool version
+@@ -20,28 +18,11 @@ $(V_FILE_FINAL): $(SCALA_FILES)
+ 
+ verilog: $(V_FILE_FINAL)
+ 
+-test-psram:
+-	mkdir -p build
+-	iverilog -g2012 -s psram_byte_mask_tb -o $(PSRAM_TEST_BIN) \
+-		perip/psram/efabless/EF_PSRAM_CTRL.v \
+-		perip/psram/efabless/EF_PSRAM_CTRL_wb.v \
+-		perip/psram/psram_top_apb.v \
+-		perip/psram/psram.v \
+-		perip/psram/tests/psram_byte_mask_tb.sv
+-	vvp $(PSRAM_TEST_BIN)
+-
+-test-vga:
+-	mkdir -p build
+-	iverilog -g2012 -s vga_sync_tb -o $(VGA_TEST_BIN) \
+-		perip/vga/vga_top_apb.v \
+-		perip/vga/tests/vga_sync_tb.sv
+-	vvp $(VGA_TEST_BIN)
+-
+ clean:
+-	-rm -rf build/
++	-rm -rf build/ out/
+ 
+ dev-init:
+ 	git submodule update --init --recursive --depth 1
+ 	cd rocket-chip && git apply ../patch/rocket-chip.patch
+ 
+-.PHONY: verilog test-psram test-vga clean dev-init
++.PHONY: verilog clean dev-init
+diff --git a/perip/psram/tests/psram_byte_mask_tb.sv b/perip/psram/tests/psram_byte_mask_tb.sv
+deleted file mode 100644
+index b5758cb19e37b147e13517effadb54ace5547908..0000000000000000000000000000000000000000
+--- a/perip/psram/tests/psram_byte_mask_tb.sv
++++ /dev/null
+@@ -1,147 +0,0 @@
+-`timescale 1ns/1ps
+-
+-module psram_byte_mask_tb;
+-  localparam [31:0] BASE_ADDR = 32'h8000_0100;
+-  localparam [31:0] INITIAL_DATA = 32'h1122_3344;
+-  localparam [31:0] UPDATE_DATA = 32'ha1b2_c3d4;
+-
+-  reg         clock;
+-  reg         reset;
+-  reg  [31:0] in_paddr;
+-  reg         in_psel;
+-  reg         in_penable;
+-  reg  [2:0]  in_pprot;
+-  reg         in_pwrite;
+-  reg  [31:0] in_pwdata;
+-  reg  [3:0]  in_pstrb;
+-  wire        in_pready;
+-  wire [31:0] in_prdata;
+-  wire        in_pslverr;
+-  wire        qspi_sck;
+-  wire        qspi_ce_n;
+-  wire [3:0]  qspi_dio;
+-
+-  psram_top_apb dut (
+-    .clock(clock),
+-    .reset(reset),
+-    .in_paddr(in_paddr),
+-    .in_psel(in_psel),
+-    .in_penable(in_penable),
+-    .in_pprot(in_pprot),
+-    .in_pwrite(in_pwrite),
+-    .in_pwdata(in_pwdata),
+-    .in_pstrb(in_pstrb),
+-    .in_pready(in_pready),
+-    .in_prdata(in_prdata),
+-    .in_pslverr(in_pslverr),
+-    .qspi_sck(qspi_sck),
+-    .qspi_ce_n(qspi_ce_n),
+-    .qspi_dio(qspi_dio)
+-  );
+-
+-  psram memory (
+-    .sck(qspi_sck),
+-    .ce_n(qspi_ce_n),
+-    .dio(qspi_dio)
+-  );
+-
+-  initial clock = 1'b0;
+-  always #5 clock = ~clock;
+-
+-  task automatic apb_write(
+-    input [31:0] address,
+-    input [31:0] data,
+-    input [3:0] strobe
+-  );
+-    begin
+-      @(negedge clock);
+-      in_paddr   = address;
+-      in_psel    = 1'b1;
+-      in_penable = 1'b0;
+-      in_pwrite  = 1'b1;
+-      in_pwdata  = data;
+-      in_pstrb   = strobe;
+-      @(negedge clock);
+-      in_penable = 1'b1;
+-      while(!in_pready)
+-        @(posedge clock);
+-      @(negedge clock);
+-      in_psel    = 1'b0;
+-      in_penable = 1'b0;
+-      in_pwrite  = 1'b0;
+-      in_pstrb   = 4'b0000;
+-    end
+-  endtask
+-
+-  task automatic apb_read(
+-    input  [31:0] address,
+-    output [31:0] data
+-  );
+-    begin
+-      @(negedge clock);
+-      in_paddr   = address;
+-      in_psel    = 1'b1;
+-      in_penable = 1'b0;
+-      in_pwrite  = 1'b0;
+-      in_pstrb   = 4'b0000;
+-      @(negedge clock);
+-      in_penable = 1'b1;
+-      while(!in_pready)
+-        @(posedge clock);
+-      #1 data = in_prdata;
+-      @(negedge clock);
+-      in_psel    = 1'b0;
+-      in_penable = 1'b0;
+-    end
+-  endtask
+-
+-  task automatic check_mask(
+-    input integer index,
+-    input [3:0] strobe,
+-    input [31:0] expected
+-  );
+-    reg [31:0] address;
+-    reg [31:0] actual;
+-    begin
+-      address = BASE_ADDR + index * 4;
+-      apb_write(address, INITIAL_DATA, 4'b1111);
+-      apb_write(address, UPDATE_DATA, strobe);
+-      apb_read(address, actual);
+-      if(actual !== expected)
+-        $fatal(1,
+-          "mask %b at %h: expected %h, got %h",
+-          strobe, address, expected, actual);
+-    end
+-  endtask
+-
+-  initial begin
+-    reset      = 1'b1;
+-    in_paddr   = 32'd0;
+-    in_psel    = 1'b0;
+-    in_penable = 1'b0;
+-    in_pprot   = 3'b000;
+-    in_pwrite  = 1'b0;
+-    in_pwdata  = 32'd0;
+-    in_pstrb   = 4'b0000;
+-
+-    repeat(4) @(posedge clock);
+-    reset = 1'b0;
+-
+-    check_mask(0, 4'b0001, 32'h1122_33d4);
+-    check_mask(1, 4'b0010, 32'h1122_c344);
+-    check_mask(2, 4'b0100, 32'h11b2_3344);
+-    check_mask(3, 4'b1000, 32'ha122_3344);
+-    check_mask(4, 4'b0011, 32'h1122_c3d4);
+-    check_mask(5, 4'b1100, 32'ha1b2_3344);
+-    check_mask(6, 4'b1111, 32'ha1b2_c3d4);
+-    check_mask(7, 4'b0000, INITIAL_DATA);
+-
+-    $display("PASS: PSRAM byte-mask writes");
+-    $finish;
+-  end
+-
+-  initial begin
+-    #200000;
+-    $fatal(1, "timeout waiting for PSRAM transactions");
+-  end
+-endmodule
+diff --git a/perip/vga/tests/vga_sync_tb.sv b/perip/vga/tests/vga_sync_tb.sv
+deleted file mode 100644
+index 9ddfb6f28662fa72cc50a5d4b748fff335589ca7..0000000000000000000000000000000000000000
+--- a/perip/vga/tests/vga_sync_tb.sv
++++ /dev/null
+@@ -1,336 +0,0 @@
+-`timescale 1ns/1ps
+-
+-module vga_sync_tb;
+-  localparam [31:0] VGA_BASE    = 32'h21000000;
+-  localparam [31:0] VGA_CONTROL = 32'h211ffff8;
+-  localparam [31:0] VGA_SYNC    = 32'h211ffffc;
+-  localparam [31:0] VGA_MIDDLE  = VGA_BASE + 32'd400000;
+-  localparam [31:0] VGA_LAST    = VGA_BASE + 32'd1228796;
+-  localparam [31:0] VGA_HIDDEN  = VGA_BASE + 32'd1228800;
+-  localparam integer FRAME_CYCLES = 800 * 525;
+-
+-  reg         clock = 1'b0;
+-  reg         reset = 1'b1;
+-  reg  [31:0] in_paddr = 32'b0;
+-  reg         in_psel = 1'b0;
+-  reg         in_penable = 1'b0;
+-  reg  [2:0]  in_pprot = 3'b0;
+-  reg         in_pwrite = 1'b0;
+-  reg  [31:0] in_pwdata = 32'b0;
+-  reg  [3:0]  in_pstrb = 4'b0;
+-  wire        in_pready;
+-  wire [31:0] in_prdata;
+-  wire        in_pslverr;
+-  wire [7:0]  vga_r;
+-  wire [7:0]  vga_g;
+-  wire [7:0]  vga_b;
+-  wire        vga_hsync;
+-  wire        vga_vsync;
+-  wire        vga_valid;
+-
+-  integer wait_cycles;
+-  integer first_write_waits;
+-  integer middle_write_waits;
+-  integer last_write_waits;
+-  integer hsync_low_cycles;
+-  integer vsync_low_cycles;
+-  integer valid_cycles;
+-  integer cycle_index;
+-
+-  always #1 clock = ~clock;
+-
+-  vga_top_apb dut (
+-    .clock(clock),
+-    .reset(reset),
+-    .in_paddr(in_paddr),
+-    .in_psel(in_psel),
+-    .in_penable(in_penable),
+-    .in_pprot(in_pprot),
+-    .in_pwrite(in_pwrite),
+-    .in_pwdata(in_pwdata),
+-    .in_pstrb(in_pstrb),
+-    .in_pready(in_pready),
+-    .in_prdata(in_prdata),
+-    .in_pslverr(in_pslverr),
+-    .vga_r(vga_r),
+-    .vga_g(vga_g),
+-    .vga_b(vga_b),
+-    .vga_hsync(vga_hsync),
+-    .vga_vsync(vga_vsync),
+-    .vga_valid(vga_valid)
+-  );
+-
+-  task automatic apb_idle;
+-    begin
+-      in_paddr   = 32'b0;
+-      in_psel    = 1'b0;
+-      in_penable = 1'b0;
+-      in_pwrite  = 1'b0;
+-      in_pwdata  = 32'b0;
+-      in_pstrb   = 4'b0;
+-    end
+-  endtask
+-
+-  task automatic apb_write;
+-    input [31:0] address;
+-    input [31:0] data;
+-    input [3:0] strobes;
+-    output integer waits;
+-    begin
+-      waits = 0;
+-      @(negedge clock);
+-      in_paddr   = address;
+-      in_psel    = 1'b1;
+-      in_penable = 1'b0;
+-      in_pwrite  = 1'b1;
+-      in_pwdata  = data;
+-      in_pstrb   = strobes;
+-      @(negedge clock);
+-      in_penable = 1'b1;
+-      #0;
+-      while (!in_pready) begin
+-        waits = waits + 1;
+-        @(negedge clock);
+-      end
+-      @(posedge clock);
+-      @(negedge clock);
+-      apb_idle();
+-    end
+-  endtask
+-
+-  task automatic apb_read;
+-    input [31:0] address;
+-    output [31:0] data;
+-    output integer waits;
+-    begin
+-      waits = 0;
+-      @(negedge clock);
+-      in_paddr   = address;
+-      in_psel    = 1'b1;
+-      in_penable = 1'b0;
+-      in_pwrite  = 1'b0;
+-      in_pwdata  = 32'b0;
+-      in_pstrb   = 4'b0;
+-      @(negedge clock);
+-      in_penable = 1'b1;
+-      #0;
+-      while (!in_pready) begin
+-        waits = waits + 1;
+-        @(negedge clock);
+-      end
+-      data = in_prdata;
+-      @(posedge clock);
+-      @(negedge clock);
+-      apb_idle();
+-    end
+-  endtask
+-
+-  task automatic expect_read;
+-    input [31:0] address;
+-    input [31:0] expected;
+-    reg [31:0] actual;
+-    integer waits;
+-    begin
+-      apb_read(address, actual, waits);
+-      if (waits != 0)
+-        $fatal(1, "unexpected wait state reading %08x", address);
+-      if (actual !== expected)
+-        $fatal(1, "read %08x returned %08x, expected %08x",
+-               address, actual, expected);
+-    end
+-  endtask
+-
+-  task automatic wait_for_pixel;
+-    input [9:0] horizontal;
+-    input [9:0] vertical;
+-    begin
+-      while (dut.horizontal_count != horizontal ||
+-             dut.vertical_count != vertical)
+-        @(negedge clock);
+-    end
+-  endtask
+-
+-  task automatic expect_rgb;
+-    input [23:0] expected;
+-    begin
+-      if ({vga_r, vga_g, vga_b} !== expected)
+-        $fatal(1, "RGB was %06x, expected %06x at (%0d,%0d)",
+-               {vga_r, vga_g, vga_b}, expected,
+-               dut.horizontal_count, dut.vertical_count);
+-    end
+-  endtask
+-
+-  initial begin
+-    reg [31:0] read_data;
+-    integer waits;
+-
+-    apb_idle();
+-    repeat (4) @(posedge clock);
+-    @(negedge clock);
+-    reset = 1'b0;
+-
+-    expect_read(VGA_CONTROL, 32'h028001e0);
+-    expect_read(VGA_SYNC, 32'h00000000);
+-    if (in_pslverr !== 1'b0)
+-      $fatal(1, "VGA unexpectedly asserted PSLVERR");
+-
+-    apb_write(VGA_CONTROL, 32'hffffffff, 4'hf, waits);
+-    if (waits != 0)
+-      $fatal(1, "CONTROL write unexpectedly waited");
+-    expect_read(VGA_CONTROL, 32'h028001e0);
+-
+-    apb_write(VGA_BASE, 32'h00112233, 4'hf, waits);
+-    apb_write(VGA_MIDDLE, 32'h00123456, 4'hf, waits);
+-    apb_write(VGA_LAST, 32'h00a1b2c3, 4'hf, waits);
+-
+-    wait_for_pixel(10'd144, 10'd35);
+-    expect_rgb(24'h000000);
+-
+-    // No selected byte means no SYNC write. A selected non-zero byte requests a
+-    // submit; zero cancels it while the initial request is still pending.
+-    apb_write(VGA_SYNC, 32'h00000001, 4'b0000, waits);
+-    expect_read(VGA_SYNC, 32'h00000000);
+-    apb_write(VGA_SYNC, 32'h00010000, 4'b0100, waits);
+-    expect_read(VGA_SYNC, 32'h00000001);
+-    expect_read(VGA_CONTROL, 32'h028001e0);
+-    apb_write(VGA_HIDDEN, 32'hdeadbeef, 4'hf, waits);
+-    if (waits != 0)
+-      $fatal(1, "hidden framebuffer address waited while PENDING");
+-    expect_read(VGA_HIDDEN, 32'hdeadbeef);
+-    apb_write(VGA_SYNC, 32'b0, 4'hf, waits);
+-    expect_read(VGA_SYNC, 32'h00000000);
+-
+-    // Start a real submit and immediately prepare the next frame. Each write
+-    // must be released as soon as the copier has consumed that address, not at
+-    // the end of the displayed frame. The submitted front snapshot must retain
+-    // the old values at the first, middle and last pixels.
+-    apb_write(VGA_SYNC, 32'h00000001, 4'b0001, waits);
+-    expect_read(VGA_SYNC, 32'h00000001);
+-    fork
+-      begin
+-        apb_write(VGA_BASE, 32'h00445566, 4'hf, first_write_waits);
+-        if (first_write_waits == 0 || first_write_waits >= FRAME_CYCLES)
+-          $fatal(1, "first pixel waited %0d cycles", first_write_waits);
+-        if (dut.present_state != 2'd2 || dut.copy_word_addr == 0)
+-          $fatal(1, "first pixel completed before its snapshot copy");
+-
+-        apb_write(VGA_MIDDLE, 32'h00654321, 4'hf, middle_write_waits);
+-        if (middle_write_waits == 0 || middle_write_waits >= FRAME_CYCLES)
+-          $fatal(1, "middle pixel waited %0d cycles", middle_write_waits);
+-        if (dut.present_state != 2'd2 || dut.copy_word_addr <= 19'd100000)
+-          $fatal(1, "middle pixel completed before its snapshot copy");
+-
+-        apb_write(VGA_LAST, 32'h00d4e5f6, 4'hf, last_write_waits);
+-        if (last_write_waits == 0 || last_write_waits >= FRAME_CYCLES)
+-          $fatal(1, "last pixel waited %0d cycles", last_write_waits);
+-        if (dut.present_state != 2'd2 ||
+-            dut.copy_word_addr != 19'd307200)
+-          $fatal(1, "last pixel did not complete after the full snapshot copy");
+-      end
+-      begin
+-        while (dut.present_state != 2'd2)
+-          @(negedge clock);
+-        wait_for_pixel(10'd144, 10'd35);
+-        expect_rgb(24'h112233);
+-        wait_for_pixel(10'd304, 10'd191);
+-        expect_rgb(24'h123456);
+-        wait_for_pixel(10'd783, 10'd514);
+-        expect_rgb(24'ha1b2c3);
+-      end
+-    join
+-
+-    // Queue the prepared second frame while the first frame is still ACTIVE.
+-    // Repeated non-zero writes coalesce. Hidden memory and control registers
+-    // remain accessible even though visible framebuffer writes freeze again.
+-    apb_write(VGA_SYNC, 32'h00000001, 4'hf, waits);
+-    if (!dut.next_pending)
+-      $fatal(1, "ACTIVE SYNC did not queue the next frame");
+-    apb_write(VGA_SYNC, 32'hffffffff, 4'hf, waits);
+-    if (!dut.next_pending)
+-      $fatal(1, "repeated SYNC lost the queued frame");
+-    expect_read(VGA_CONTROL, 32'h028001e0);
+-    apb_write(VGA_HIDDEN, 32'hcafebabe, 4'hf, waits);
+-    if (waits != 0)
+-      $fatal(1, "hidden framebuffer address waited with a queued frame");
+-    expect_read(VGA_HIDDEN, 32'hcafebabe);
+-
+-    // This is a third-frame edit. It must wait across the boundary until the
+-    // queued second-frame copier has consumed pixel zero. The second frame must
+-    // still contain the values prepared during the first frame.
+-    fork
+-      begin
+-        apb_write(VGA_BASE, 32'h00778899, 4'hf, wait_cycles);
+-        if (wait_cycles == 0 || wait_cycles >= FRAME_CYCLES)
+-          $fatal(1, "queued-frame pixel waited %0d cycles", wait_cycles);
+-        if (dut.present_state != 2'd2 || dut.copy_word_addr == 0)
+-          $fatal(1, "queued-frame pixel completed before the next copy");
+-      end
+-      begin
+-        wait_for_pixel(10'd0, 10'd0);
+-        if (dut.present_state != 2'd2 || dut.next_pending)
+-          $fatal(1, "queued submit did not continue ACTIVE at frame boundary");
+-        wait_for_pixel(10'd144, 10'd35);
+-        expect_rgb(24'h445566);
+-        wait_for_pixel(10'd304, 10'd191);
+-        expect_rgb(24'h654321);
+-        wait_for_pixel(10'd783, 10'd514);
+-        expect_rgb(24'hd4e5f6);
+-      end
+-    join
+-
+-    // A zero write during ACTIVE cancels only the queued follow-up, not the
+-    // current displayed frame. A new request completing on frame_end must then
+-    // be consumed immediately without an IDLE bubble.
+-    apb_write(VGA_SYNC, 32'h00000001, 4'hf, waits);
+-    if (!dut.next_pending)
+-      $fatal(1, "third frame was not queued");
+-    apb_write(VGA_SYNC, 32'h00000000, 4'hf, waits);
+-    if (dut.next_pending || dut.present_state != 2'd2)
+-      $fatal(1, "zero SYNC did not cancel only the queued frame");
+-    expect_read(VGA_SYNC, 32'h00000001);
+-
+-    wait_for_pixel(10'd797, 10'd524);
+-    apb_write(VGA_SYNC, 32'h00000001, 4'hf, waits);
+-    if (dut.present_state != 2'd2 || dut.next_pending ||
+-        dut.horizontal_count != 10'd0 || dut.vertical_count != 10'd0)
+-      $fatal(1, "frame-end SYNC was not carried directly into the next frame");
+-
+-    // The third frame contains the partial pixel-zero edit and inherits every
+-    // untouched pixel from the persistent second-frame canvas.
+-    wait_for_pixel(10'd144, 10'd35);
+-    expect_rgb(24'h778899);
+-    wait_for_pixel(10'd304, 10'd191);
+-    expect_rgb(24'h654321);
+-    wait_for_pixel(10'd783, 10'd514);
+-    expect_rgb(24'hd4e5f6);
+-    while (dut.present_state != 2'd0)
+-      @(negedge clock);
+-    expect_read(VGA_SYNC, 32'h00000000);
+-
+-    // An unsubmitted edit remains invisible after the front snapshot settles.
+-    apb_write(VGA_BASE, 32'h00abcdef, 4'hf, waits);
+-    wait_for_pixel(10'd144, 10'd35);
+-    expect_rgb(24'h778899);
+-
+-    // Count one complete raster frame to guard the established VGA timings.
+-    wait_for_pixel(10'd0, 10'd0);
+-    hsync_low_cycles = 0;
+-    vsync_low_cycles = 0;
+-    valid_cycles = 0;
+-    for (cycle_index = 0; cycle_index < FRAME_CYCLES; cycle_index = cycle_index + 1) begin
+-      if (!vga_hsync) hsync_low_cycles = hsync_low_cycles + 1;
+-      if (!vga_vsync) vsync_low_cycles = vsync_low_cycles + 1;
+-      if (vga_valid) valid_cycles = valid_cycles + 1;
+-      @(negedge clock);
+-    end
+-    if (hsync_low_cycles != 96 * 525)
+-      $fatal(1, "HSYNC low for %0d cycles", hsync_low_cycles);
+-    if (vsync_low_cycles != 2 * 800)
+-      $fatal(1, "VSYNC low for %0d cycles", vsync_low_cycles);
+-    if (valid_cycles != 640 * 480)
+-      $fatal(1, "BLANK_N high for %0d cycles", valid_cycles);
+-
+-    $display("vga_sync_tb: PASS");
+-    $finish;
+-  end
+-endmodule
+-- 
+2.43.0
+

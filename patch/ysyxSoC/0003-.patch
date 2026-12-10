@@ -1,0 +1,32 @@
+From 894acd1d284776df6d681dc1e19ad97fbbef5a2b Mon Sep 17 00:00:00 2001
+From: L1Ban <libohangm@gmail.com>
+Date: Wed, 22 Jul 2026 12:46:23 +0800
+Subject: [PATCH 03/23] =?UTF-8?q?=E4=BF=AE=E5=A4=8D=E5=A4=8D=E4=BD=8D?=
+ =?UTF-8?q?=E9=80=BB=E8=BE=91?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ src/SoC.scala | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/SoC.scala b/src/SoC.scala
+index 1c65cd8701d45d67e5a2e17c8dea79ada703a6a9..1edb1674f3fdb4e166a6b881970aa58ddbeeed7e 100644
+--- a/src/SoC.scala
++++ b/src/SoC.scala
+@@ -57,9 +57,8 @@ class ysyxSoCASIC(implicit p: Parameters) extends LazyModule {
+ 
+   override lazy val module = new Impl
+   class Impl extends LazyModuleImp(this) with DontTouch {
+-    // generate delayed reset for cpu, since chiplink should finish reset
+-    // to initialize some async modules before accept any requests from cpu
+-    cpu.module.reset := SynchronizerShiftReg(reset.asBool, 10) || reset.asBool
++    // Assert reset immediately and release it synchronously after the SoC settles.
++    cpu.module.reset := ResetCatchAndSync(clock, reset.asBool, 10)
+ 
+     val fpga_io = if (Config.hasChipLink) Some(IO(chiselTypeOf(chipMaster.get.module.fpga_io))) else None
+     if (Config.hasChipLink) {
+-- 
+2.43.0
+

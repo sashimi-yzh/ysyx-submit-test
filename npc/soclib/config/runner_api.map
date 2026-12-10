@@ -1,0 +1,11 @@
+/* 控制完整 SoC 动态库对 runner 可见的入口符号。 */
+{
+  global:
+    rv_sim_create_with_image;
+    rv_sim_execute_instruction;
+    rv_sim_read_register;
+    rv_sim_destroy;
+  /* SoC 平台的内部探针与仿真实现符号不向 runner 导出。 */
+  local:
+    *;
+};

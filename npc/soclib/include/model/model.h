@@ -1,0 +1,14 @@
+#pragma once
+
+#include "model/platform.h"
+#include "verilator/bridge.h"
+
+struct rv_sim_model {
+  RtlModel *rtl;
+  uint8_t *flash;
+  size_t flash_size;
+  uint32_t pc;
+  uint32_t gpr[CONFIG_GPR_COUNT];
+  char *performance_path;
+  bool execution_started;
+};
