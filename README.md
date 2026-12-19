@@ -42,3 +42,9 @@ source ./setup.sh --check
 `init.sh` 保持上游原始版本。换电脑或补齐依赖时请使用 `source ./setup.sh`，不要运行 `init.sh`，避免重复克隆子项目和创建额外提交。
 
 [lecture note]: https://ysyx.oscc.cc/docs/
+
+STUID - ysyx_25110284
+
+Original repo - https://github.com/Pijitailai-lz/ysyx-Bstage-CI
+
+Original branch - B_stage
