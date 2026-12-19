@@ -1,0 +1,180 @@
+From 1d3e339676d4607359d2455c0d9172409e6b134c Mon Sep 17 00:00:00 2001
+From: ysyx_25110284-LiZhe <2315935583@qq.com>
+Date: Fri, 4 Dec 2026 01:01:37 +0800
+Subject: [PATCH] =?UTF-8?q?=E9=80=82=E9=85=8D=20NPC=20=E7=9A=84=E4=B8=8A?=
+ =?UTF-8?q?=E4=B8=8B=E6=96=87=E5=88=87=E6=8D=A2=E4=B8=8E=E4=B8=B2=E5=8F=A3?=
+ =?UTF-8?q?=E8=BE=93=E5=85=A5?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ bsp/abstract-machine/extra.ld      |  9 +++-
+ bsp/abstract-machine/src/context.c | 71 +++++++++++++++++++++++++++---
+ bsp/abstract-machine/src/uart.c    |  8 +++-
+ 3 files changed, 78 insertions(+), 10 deletions(-)
+
+diff --git a/bsp/abstract-machine/extra.ld b/bsp/abstract-machine/extra.ld
+index 5cdc656..43d05e3 100644
+--- a/bsp/abstract-machine/extra.ld
++++ b/bsp/abstract-machine/extra.ld
+@@ -1,5 +1,6 @@
+ SECTIONS {
+   .data.extra : {
++    _data_extra_start = .;
+     /* section information for finsh shell */
+     __fsymtab_start = .;
+     KEEP(*(FSymTab))
+@@ -27,12 +28,15 @@ SECTIONS {
+     *(__am_apps.sdata*)
+     __am_apps_data_end = .;
+     . = ALIGN(8);
+-  }
++    _data_extra_end = .;
++  } > sdram AT> flash
++  _data_extra_lma = LOADADDR(.data.extra);
+ }
+ INSERT BEFORE .data;
+ 
+ SECTIONS {
+   .bss.extra : {
++    _bss_extra_start = .;
+     . = ALIGN(8);
+     __am_apps_bss_start = .;
+     *(__am_apps.bss*)
+@@ -40,6 +44,7 @@ SECTIONS {
+     *(__am_apps.scommon*)
+     __am_apps_bss_end = .;
+     . = ALIGN(8);
+-  }
++    _bss_extra_end = .;
++  } > sdram
+ }
+ INSERT BEFORE .bss;
+diff --git a/bsp/abstract-machine/src/context.c b/bsp/abstract-machine/src/context.c
+index ee38829..841daa9 100644
+--- a/bsp/abstract-machine/src/context.c
++++ b/bsp/abstract-machine/src/context.c
+@@ -2,9 +2,42 @@
+ #include <klib.h>
+ #include <rtthread.h>
+ 
++typedef struct {
++  rt_ubase_t *from;
++  rt_ubase_t *to;
++} SwitchInfo;
++
++typedef struct {
++  void (*tentry)(void *);
++  void *parameter;
++  void (*texit)(void);
++} StackFrame;
++
++
++static void thread_entry_wrapper(void *arg) {
++  StackFrame *frame = (StackFrame *)arg;
++  frame->tentry(frame->parameter);
++  if (frame->texit) frame->texit();
++  while (1);
++}
++
++
+ static Context* ev_handler(Event e, Context *c) {
+   switch (e.event) {
+-    default: printf("Unhandled event ID = %d\n", e.event); assert(0);
++    case EVENT_YIELD: {
++      rt_thread_t cur = rt_thread_self();
++      SwitchInfo *info = (SwitchInfo *)(uintptr_t)cur->user_data;
++      if (info) {
++        if (info->from) *(info->from) = (rt_ubase_t)c;
++        c = (Context *)(*(info->to));
++      }
++      break;
++    }
++    case EVENT_IRQ_TIMER:
++      break;
++    default:
++      printf("Unhandled event ID = %d\n", e.event);
++      assert(0);
+   }
+   return c;
+ }
+@@ -13,12 +46,24 @@ void __am_cte_init() {
+   cte_init(ev_handler);
+ }
+ 
+-void rt_hw_context_switch_to(rt_ubase_t to) {
+-  assert(0);
++void rt_hw_context_switch(rt_ubase_t from, rt_ubase_t to) {
++  rt_thread_t cur = rt_thread_self();
++  rt_ubase_t old_user_data = cur->user_data;
++
++  SwitchInfo info = {(rt_ubase_t *)from, (rt_ubase_t *)to};
++  cur->user_data = (rt_ubase_t)&info;
++
++  yield();
++
++  cur->user_data = old_user_data;
+ }
+ 
+-void rt_hw_context_switch(rt_ubase_t from, rt_ubase_t to) {
+-  assert(0);
++void rt_hw_context_switch_to(rt_ubase_t to) {
++  rt_thread_t cur = rt_thread_self();
++  SwitchInfo info = {NULL, (rt_ubase_t *)to};
++  cur->user_data = (rt_ubase_t)&info;
++
++  yield();
+ }
+ 
+ void rt_hw_context_switch_interrupt(void *context, rt_ubase_t from, rt_ubase_t to, struct rt_thread *to_thread) {
+@@ -26,6 +71,18 @@ void rt_hw_context_switch_interrupt(void *context, rt_ubase_t from, rt_ubase_t t
+ }
+ 
+ rt_uint8_t *rt_hw_stack_init(void *tentry, void *parameter, rt_uint8_t *stack_addr, void *texit) {
+-  assert(0);
+-  return NULL;
++  uintptr_t stack_top = (uintptr_t)stack_addr;
++  stack_top &= ~15L;
++
++  stack_top -= sizeof(StackFrame);
++  StackFrame *frame = (StackFrame *)stack_top;
++
++  frame->tentry = (void (*)(void *))tentry;
++  frame->parameter = parameter;
++  frame->texit = (void (*)(void))texit;
++
++  Area kstack = {(void *)(stack_top - 4096), (void *)stack_top};
++  Context *c = kcontext(kstack, thread_entry_wrapper, frame);
++
++  return (rt_uint8_t *)c;
+ }
+diff --git a/bsp/abstract-machine/src/uart.c b/bsp/abstract-machine/src/uart.c
+index e4eb866..a814443 100644
+--- a/bsp/abstract-machine/src/uart.c
++++ b/bsp/abstract-machine/src/uart.c
+@@ -11,6 +11,7 @@
+ #include <rtthread.h>
+ #include <am.h>
+ #include <klib.h>
++#include <klib-macros.h>
+ 
+ #define UART_DEFAULT_BAUDRATE 115200
+ 
+@@ -38,7 +39,12 @@ static int _uart_putc(struct rt_serial_device *serial, char c) {
+ 
+ static int _uart_getc(struct rt_serial_device *serial) {
+   static const char *p = "help\ndate\nversion\nfree\nps\npwd\nls\nmemtrace\nmemcheck\nutest_list\n";
+-  return (*p != '\0' ? *(p ++) : -1);
++  if (*p != '\0') {
++    return *(p++);
++  }
++
++  char ch = io_read(AM_UART_RX).data;
++  return ch == (char)0xff ? -1 : (unsigned char)ch;
+ }
+ 
+ const struct rt_uart_ops _uart_ops = {
+-- 
+2.53.0
+

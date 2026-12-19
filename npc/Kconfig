@@ -1,0 +1,162 @@
+mainmenu "NPC Configuration Menu"
+
+choice
+    prompt "Simulation target"
+    default TARGET_SOC
+    help
+      Select which design to simulate.
+
+config TARGET_NPC
+    bool "riscv32e-npc"
+    help
+      Simulate the NPC core itself.
+      RTL from vsrc/, top module = ysyx_25110284.
+      Testbench sources are taken from csrc/.
+
+config TARGET_SOC
+    bool "ysyxSoC"
+    help
+      Simulate the full ysyxSoC.
+      RTL = ysyxSoCFull.v + perip/, top module = ysyxSoCFull.
+      Testbench sources are taken from csrc_soc/ instead of csrc/.
+      Requires running `make verilog` in ysyxSoC first.
+
+endchoice
+
+if TARGET_NPC
+menu "riscv32e-npc"
+
+config BATCH
+    bool "Batch execution mode"
+    default y
+    help
+      Enable batch mode to run program automatically.
+
+config STATISTICS
+    bool "Enable instruction and performance statistics"
+    default n
+    help
+      Collect and print IPC, instruction category, IFU stall,
+      LSU latency and related performance counters.
+
+menu "Tracing"
+
+config FST_WAVE
+    bool "Enable FST waveform tracing"
+    default n
+    help
+      Enable FST waveform generation during simulation.
+      Waveform file (wave.fst) can be viewed with GTKWave.
+
+config ITRACE
+    bool "Enable instruction tracer (ITrace)"
+    default n
+    help
+      Enable the instruction tracer to log every executed instruction.
+
+config MTRACE
+    bool "Enable memory tracer (MTrace)"
+    default n
+    help
+      Log all memory read/write operations.
+
+config FTRACE
+    bool "Enable function tracer (Ftrace)"
+    default n
+    help
+      Enable function call/return tracing based on ELF symbols.
+
+config BTRACE
+    bool "Write committed branch trace to build/btrace.txt"
+    default n
+    help
+      Record every committed conditional branch as:
+      pc, instruction, actual next pc, and taken.
+      The trace is written to build/btrace.txt.
+
+config PC_TRACE
+    bool "Write accepted PC sequence to build/pc.trace"
+    default n
+    help
+      Record one fetched PC for each accepted instruction-cache request.
+      The trace is written to build/pc.trace.
+endmenu
+
+config DIFFTEST
+    bool "Enable difftest"
+    default n
+    help
+      Enable diff testing to compare the output of the program with NEMU.
+
+config DEVICE
+    bool "Enable VGA and KEYBOARD"
+    default n
+    help
+      Enable VGA and KEYBOARD device drivers.
+
+endmenu
+
+endif
+
+if TARGET_SOC
+
+menu "ysyxSoC"
+
+config SOC_BATCH
+    bool "Batch execution mode"
+    default y
+    help
+      Run the loaded program automatically until it halts.
+      Disable this option to use the interactive SoC SDB.
+
+config SOC_STATISTICS
+    bool "Enable statistics output"
+    default n
+    help
+      Print committed instruction count, execution cycles and IPC
+      when the SoC simulation exits.
+
+config SOC_FST_WAVE
+    bool "Enable SoC FST waveform tracing"
+    default n
+    help
+      Write the full ysyxSoC waveform to build/soc-wave.fst.
+      This significantly slows simulation and should be disabled for CI.
+
+config SOC_FTRACE
+    bool "Enable SoC Ftrace"
+    default n
+    help
+      Trace committed function calls and returns from the CPU inside ysyxSoC.
+      The AM run command must provide the matching ELF file.
+
+config SOC_ITRACE
+    bool "Enable SoC Itrace"
+    default n
+    help
+      Print each instruction committed by the CPU inside ysyxSoC.
+      This significantly slows simulation and should be disabled for CI.
+
+config SOC_DIFFTEST
+    bool "Enable difftest (NEMU)"
+    default n
+    help
+      Compare the DUT with NEMU instruction by instruction.
+      Needs Flash/SRAM support in NEMU (nemu/src/memory/paddr.c);
+      at runtime the reference model is given with --diff <nemu .so>.
+
+config SOC_NVBOARD
+    bool "Enable NVBoard"
+    default y
+    help
+      Connect the SoC GPIO, UART, PS/2 keyboard and VGA to NVBoard.
+      LEDs use LD15..LD0, switches use SW15..SW0,
+      the eight hex digits use SEG7..SEG0, and GPIO's UART
+      TX/RX pins use UART_TX/UART_RX. The PS/2 pins use
+      PS2_CLK/PS2_DAT, and VGA uses the NVBoard VGA pins.
+      This is enabled by default because CI verifies the SoC through
+      NVBoard's standard input/output backend.
+
+endmenu
+
+endif
